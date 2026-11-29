@@ -78,7 +78,7 @@ $allExpIds = array_column($expenses, 'id');
 $expenseAttachmentsGrouped = getBatchExpenseAttachments($allExpIds);
 
 ensureProjectBlueprintsTable();
-$blueprints = getProjectBlueprints((int)$companyId, (int)$projectId);
+$blueprints = getProjectBlueprints((int)$companyId, (int)$projectId, true);
 
 // Calculations
 $totalExpenses = 0;

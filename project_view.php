@@ -737,9 +737,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $title = trim($_POST['title'] ?? '');
         $type = trim($_POST['blueprint_type'] ?? 'عام');
         $notes = trim($_POST['notes'] ?? '');
+        $isHidden = !empty($_POST['is_hidden']) ? 1 : 0;
 
         if (!isset($_FILES['blueprint_file']) || ($_FILES['blueprint_file']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
-            setFlash('error', 'يرجى اختيار ملف المخطط الهندسي بشكل صحيح.');
+            setFlash('error', 'يرجى اختيار ملف المشروع أو المخطط بشكل صحيح.');
             header('Location: project_view.php?id=' . $projectId . '&tab=tab-blueprints');
             exit;
         }
@@ -752,17 +753,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $_FILES['blueprint_file'],
                 $title,
                 $type,
-                $notes
+                $notes,
+                $isHidden
             );
             if ($bpId) {
-                setFlash('success', 'تم رفع وإضافة المخطط الهندسي للمشروع بنجاح!');
+                $visMsg = $isHidden ? ' (مخفي عن العميل)' : ' (ظاهر للعميل)';
+                setFlash('success', 'تم رفع وإضافة الملف للمشروع بنجاح!' . $visMsg);
             } else {
-                setFlash('error', 'تعذر حفظ ملف المخطط.');
+                setFlash('error', 'تعذر حفظ الملف.');
             }
         } catch (Exception $e) {
-            setFlash('error', 'خطأ أثناء رفع المخطط: ' . $e->getMessage());
+            setFlash('error', 'خطأ أثناء رفع الملف: ' . $e->getMessage());
         }
 
+        header('Location: project_view.php?id=' . $projectId . '&tab=tab-blueprints');
+        exit;
+    }
+    elseif ($action === 'toggle_blueprint_visibility') {
+        $bpId = (int)($_POST['blueprint_id'] ?? 0);
+        $newState = $bpId > 0 ? toggleProjectBlueprintVisibility($activeCompanyId, $bpId) : null;
+        if ($newState !== null) {
+            setFlash('success', $newState === 1 ? 'تم إخفاء الملف عن العميل في رابط المشاركة (Hidden).' : 'تم إظهار الملف للعميل في رابط المشاركة بنجاح.');
+        } else {
+            setFlash('error', 'تعذر تغيير حالة ظهور الملف.');
+        }
         header('Location: project_view.php?id=' . $projectId . '&tab=tab-blueprints');
         exit;
     }
@@ -2174,6 +2188,9 @@ require_once __DIR__ . '/includes/header.php';
                     $isPdf = $ext === 'pdf';
                     $isCad = in_array($ext, ['dwg', 'dxf', 'cad', 'rvt', 'ifc']);
                     $isZip = in_array($ext, ['zip', 'rar', '7z', 'tar', 'gz']);
+                    $isExcel = in_array($ext, ['xls', 'xlsx', 'csv']);
+                    $isWord = in_array($ext, ['doc', 'docx']);
+                    $isHiddenBp = ((int)($bp['is_hidden'] ?? 0) === 1);
 
                     // Type color badges
                     $typeBadgeColors = [
@@ -2221,6 +2238,22 @@ require_once __DIR__ . '/includes/header.php';
                                         <span>تحميل ملف المخطط CAD</span>
                                     </a>
                                 </div>
+                            <?php elseif ($isExcel): ?>
+                                <div class="w-full h-full bg-gradient-to-br from-emerald-50 to-slate-100 flex flex-col items-center justify-center text-emerald-600 relative p-4">
+                                    <div class="w-14 h-14 rounded-2xl bg-white shadow-xs border border-emerald-200 flex items-center justify-center text-2xl text-emerald-600 mb-2 group-hover:scale-110 transition">
+                                        <i class="fa-solid fa-file-excel"></i>
+                                    </div>
+                                    <span class="text-xs font-black text-slate-800 truncate max-w-full px-2"><?= htmlspecialchars($bp['file_name']) ?></span>
+                                    <span class="text-[10px] text-emerald-700 font-mono mt-0.5">جدول Excel / CSV</span>
+                                </div>
+                            <?php elseif ($isWord): ?>
+                                <div class="w-full h-full bg-gradient-to-br from-blue-50 to-slate-100 flex flex-col items-center justify-center text-blue-600 relative p-4">
+                                    <div class="w-14 h-14 rounded-2xl bg-white shadow-xs border border-blue-200 flex items-center justify-center text-2xl text-blue-600 mb-2 group-hover:scale-110 transition">
+                                        <i class="fa-solid fa-file-word"></i>
+                                    </div>
+                                    <span class="text-xs font-black text-slate-800 truncate max-w-full px-2"><?= htmlspecialchars($bp['file_name']) ?></span>
+                                    <span class="text-[10px] text-blue-700 font-mono mt-0.5">مستند Word</span>
+                                </div>
                             <?php elseif ($isZip): ?>
                                 <div class="w-full h-full bg-gradient-to-br from-amber-50 to-slate-100 flex flex-col items-center justify-center text-amber-600 relative p-4">
                                     <div class="w-14 h-14 rounded-2xl bg-white shadow-xs border border-amber-200 flex items-center justify-center text-2xl text-amber-600 mb-2 group-hover:scale-110 transition">
@@ -2242,6 +2275,10 @@ require_once __DIR__ . '/includes/header.php';
                             <div class="absolute top-2.5 right-2.5 flex items-center space-x-1.5 space-x-reverse z-10">
                                 <span class="text-[10px] font-black px-2.5 py-0.5 rounded-full border shadow-2xs backdrop-blur-md <?= $tClass ?>">
                                     <?= htmlspecialchars($bp['blueprint_type']) ?>
+                                </span>
+                                <span class="text-[10px] font-black px-2 py-0.5 rounded-full border shadow-2xs backdrop-blur-md <?= $isHiddenBp ? 'bg-amber-100/95 text-amber-900 border-amber-300' : 'bg-emerald-100/95 text-emerald-800 border-emerald-300' ?>">
+                                    <i class="fa-solid <?= $isHiddenBp ? 'fa-eye-slash' : 'fa-eye' ?> ml-0.5"></i>
+                                    <?= $isHiddenBp ? 'مخفي عن العميل' : 'ظاهر للعميل' ?>
                                 </span>
                             </div>
                             <div class="absolute top-2.5 left-2.5 z-10">
@@ -2288,14 +2325,25 @@ require_once __DIR__ . '/includes/header.php';
                                 </div>
 
                                 <?php if (!isViewOnly()): ?>
-                                    <form action="project_view.php?id=<?= $projectId ?>" method="POST" onsubmit="return confirm('هل أنت متأكد من حذف هذا المخطط الهندسي نهائياً؟');" class="inline">
-                                        <?= getCSRFInput() ?>
-                                        <input type="hidden" name="action" value="delete_blueprint">
-                                        <input type="hidden" name="blueprint_id" value="<?= $bp['id'] ?>">
-                                        <button type="submit" class="w-8 h-8 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 flex items-center justify-center transition text-xs" title="حذف المخطط">
-                                            <i class="fa-solid fa-trash-can"></i>
-                                        </button>
-                                    </form>
+                                    <div class="flex items-center space-x-1.5 space-x-reverse">
+                                        <form action="project_view.php?id=<?= $projectId ?>" method="POST" class="inline">
+                                            <?= getCSRFInput() ?>
+                                            <input type="hidden" name="action" value="toggle_blueprint_visibility">
+                                            <input type="hidden" name="blueprint_id" value="<?= $bp['id'] ?>">
+                                            <button type="submit" class="px-2.5 h-8 rounded-xl border text-[11px] font-bold flex items-center gap-1 transition <?= $isHiddenBp ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200' : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200' ?>" title="<?= $isHiddenBp ? 'اضغط لإظهار الملف للعميل' : 'اضغط لإخفاء الملف عن العميل' ?>">
+                                                <i class="fa-solid <?= $isHiddenBp ? 'fa-eye-slash' : 'fa-eye' ?>"></i>
+                                                <span><?= $isHiddenBp ? 'إظهار' : 'إخفاء' ?></span>
+                                            </button>
+                                        </form>
+                                        <form action="project_view.php?id=<?= $projectId ?>" method="POST" onsubmit="return confirm('هل أنت متأكد من حذف هذا الملف نهائياً؟');" class="inline">
+                                            <?= getCSRFInput() ?>
+                                            <input type="hidden" name="action" value="delete_blueprint">
+                                            <input type="hidden" name="blueprint_id" value="<?= $bp['id'] ?>">
+                                            <button type="submit" class="w-8 h-8 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 flex items-center justify-center transition text-xs" title="حذف الملف">
+                                                <i class="fa-solid fa-trash-can"></i>
+                                            </button>
+                                        </form>
+                                    </div>
                                 <?php endif; ?>
                             </div>
                         </div>
@@ -3450,11 +3498,11 @@ require_once __DIR__ . '/includes/header.php';
                     ملف المخطط الهندسي <span class="text-red-500">*</span>
                 </label>
                 <div class="relative border-2 border-dashed border-cyan-300 hover:border-cyan-500 rounded-2xl p-5 bg-cyan-50/30 hover:bg-cyan-50/60 transition-all text-center cursor-pointer group" onclick="document.getElementById('view_blueprint_file_input').click()">
-                    <input type="file" id="view_blueprint_file_input" name="blueprint_file" required accept=".pdf,.dwg,.dxf,.cad,.rvt,.ifc,.png,.jpg,.jpeg,.webp,.zip,.rar" class="hidden" onchange="previewSingleBlueprint(this)">
+                    <input type="file" id="view_blueprint_file_input" name="blueprint_file" required accept=".pdf,.xls,.xlsx,.csv,.doc,.docx,.dwg,.dxf,.cad,.rvt,.ifc,.png,.jpg,.jpeg,.webp,.zip,.rar" class="hidden" onchange="previewSingleBlueprint(this)">
                     <div class="flex flex-col items-center justify-center space-y-1.5 text-cyan-700">
                         <i class="fa-solid fa-cloud-arrow-up text-3xl mb-1 text-cyan-600 group-hover:scale-110 transition"></i>
-                        <span class="text-xs font-black" id="view_bp_label">اضغط لاختيار ملف المخطط الهندسي</span>
-                        <span class="text-[11px] text-slate-400">يدعم صيغ PDF، أوتوكاد CAD/DWG/DXF، وصور JPG/PNG، وملفات مضغوطة ZIP</span>
+                        <span class="text-xs font-black" id="view_bp_label">اضغط لاختيار ملف المشروع أو المخطط الهندسي</span>
+                        <span class="text-[11px] text-slate-400">يدعم PDF، جداول Excel، Word، أوتوكاد CAD/DWG، صور، وملفات ZIP</span>
                     </div>
                 </div>
                 <div id="view_bp_preview" class="mt-2.5 hidden">
@@ -3474,6 +3522,24 @@ require_once __DIR__ . '/includes/header.php';
                     ملاحظات وتوصيات إضافية <span class="text-slate-400 font-normal">(اختياري)</span>
                 </label>
                 <textarea name="notes" rows="2" placeholder="ملاحظات على هذا الإصدار أو اعتمادات الاستشاري والبلدية..." class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2 text-xs focus:bg-white focus:ring-2 focus:ring-cyan-500 focus:outline-none"></textarea>
+            </div>
+
+            <!-- 5: Client Visibility Control (Hidden vs Visible) -->
+            <div class="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-2">
+                <label class="block text-xs font-black text-slate-800">
+                    <i class="fa-solid fa-eye text-cyan-600 ml-1"></i>
+                    صلاحية ظهور الملف في رابط العميل:
+                </label>
+                <div class="grid grid-cols-2 gap-2.5">
+                    <label class="flex items-center gap-2 p-2.5 rounded-xl border-2 border-emerald-200 bg-emerald-50/50 cursor-pointer text-xs font-bold text-emerald-900">
+                        <input type="radio" name="is_hidden" value="0" checked class="text-emerald-600 focus:ring-emerald-500">
+                        <span><i class="fa-solid fa-eye ml-1 text-emerald-600"></i> ظاهر للعميل</span>
+                    </label>
+                    <label class="flex items-center gap-2 p-2.5 rounded-xl border-2 border-amber-200 bg-amber-50/50 cursor-pointer text-xs font-bold text-amber-900">
+                        <input type="radio" name="is_hidden" value="1" class="text-amber-600 focus:ring-amber-500">
+                        <span><i class="fa-solid fa-eye-slash ml-1 text-amber-600"></i> مخفي عن العميل (Hidden)</span>
+                    </label>
+                </div>
             </div>
 
             <!-- Actions -->

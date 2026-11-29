@@ -1634,6 +1634,7 @@ function ensureProjectBlueprintsTable(): void {
             file_name VARCHAR(255) NOT NULL,
             file_size INTEGER DEFAULT 0,
             file_ext VARCHAR(20) DEFAULT '',
+            is_hidden INTEGER DEFAULT 0,
             notes TEXT,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
@@ -1641,6 +1642,14 @@ function ensureProjectBlueprintsTable(): void {
         CREATE INDEX IF NOT EXISTS idx_project_blueprints_project ON project_blueprints(project_id);
         CREATE INDEX IF NOT EXISTS idx_project_blueprints_company ON project_blueprints(company_id);
     ");
+
+    try {
+        $cols = $db->query("PRAGMA table_info(project_blueprints)")->fetchAll(PDO::FETCH_COLUMN, 1);
+        if (!in_array('is_hidden', $cols)) {
+            $db->exec("ALTER TABLE project_blueprints ADD COLUMN is_hidden INTEGER DEFAULT 0;");
+        }
+    } catch (Exception $e) {}
+
     $ensured = true;
 }
 
@@ -1659,18 +1668,37 @@ function formatBytes($bytes, int $precision = 1): string {
 /**
  * Retrieve blueprints for a specific project.
  */
-function getProjectBlueprints(int $companyId, int $projectId): array {
+function getProjectBlueprints(int $companyId, int $projectId, bool $onlyVisible = false): array {
     ensureProjectBlueprintsTable();
     $db = getDBConnection();
+    $visClause = $onlyVisible ? " AND (b.is_hidden IS NULL OR b.is_hidden = 0)" : "";
     $stmt = $db->prepare("
         SELECT b.*, u.name as uploader_name 
         FROM project_blueprints b
         LEFT JOIN users u ON b.user_id = u.id
-        WHERE b.company_id = :cid AND b.project_id = :pid
+        WHERE b.company_id = :cid AND b.project_id = :pid {$visClause}
         ORDER BY b.id DESC
     ");
     $stmt->execute([':cid' => $companyId, ':pid' => $projectId]);
     return $stmt->fetchAll(PDO::FETCH_ASSOC);
+}
+
+/**
+ * Toggle visibility (hidden/visible to client) of a project blueprint/file.
+ */
+function toggleProjectBlueprintVisibility(int $companyId, int $blueprintId): ?int {
+    ensureProjectBlueprintsTable();
+    $db = getDBConnection();
+    $stmt = $db->prepare("SELECT id, is_hidden FROM project_blueprints WHERE id = :id AND company_id = :cid LIMIT 1");
+    $stmt->execute([':id' => $blueprintId, ':cid' => $companyId]);
+    $row = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$row) {
+        return null;
+    }
+    $newHidden = ((int)($row['is_hidden'] ?? 0) === 1) ? 0 : 1;
+    $upd = $db->prepare("UPDATE project_blueprints SET is_hidden = :h WHERE id = :id AND company_id = :cid");
+    $upd->execute([':h' => $newHidden, ':id' => $blueprintId, ':cid' => $companyId]);
+    return $newHidden;
 }
 
 /**
@@ -1683,7 +1711,8 @@ function saveProjectBlueprintFile(
     array $fileItem,
     string $title = '',
     string $type = 'عام',
-    string $notes = ''
+    string $notes = '',
+    int $isHidden = 0
 ): ?int {
     if (empty($fileItem['name']) || ($fileItem['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
         return null;
@@ -1699,7 +1728,7 @@ function saveProjectBlueprintFile(
         'pdf', 'dwg', 'dxf', 'cad', 'rvt', 'ifc',
         'png', 'jpg', 'jpeg', 'webp', 'svg', 'bmp',
         'zip', 'rar', '7z', 'tar', 'gz',
-        'doc', 'docx', 'xls', 'xlsx'
+        'doc', 'docx', 'xls', 'xlsx', 'csv'
     ];
 
     if (!in_array($ext, $allowedExts)) {
@@ -1734,10 +1763,10 @@ function saveProjectBlueprintFile(
     $stmt = $db->prepare("
         INSERT INTO project_blueprints (
             company_id, project_id, user_id, title, blueprint_type,
-            file_path, file_name, file_size, file_ext, notes, created_at
+            file_path, file_name, file_size, file_ext, is_hidden, notes, created_at
         ) VALUES (
             :cid, :pid, :uid, :title, :btype,
-            :fpath, :fname, :fsize, :fext, :notes, :created
+            :fpath, :fname, :fsize, :fext, :ihidden, :notes, :created
         )
     ");
     $stmt->execute([
@@ -1750,6 +1779,7 @@ function saveProjectBlueprintFile(
         ':fname' => $originalName,
         ':fsize' => $fileSize,
         ':fext' => $ext,
+        ':ihidden' => $isHidden ? 1 : 0,
         ':notes' => $notes ?: null,
         ':created' => date('Y-m-d H:i:s')
     ]);
