@@ -861,33 +861,40 @@ function getProjectStats(int $companyId, int $projectId, ?string $month = null, 
     $landTax = (float)($project['land_tax'] ?? 0);
     $totalLandCost = $landPrice + $landBrokerage + $landTax;
 
-    // If project table land fields are 0, check if expenses contain land items
+    // If project table land fields are 0, check if expenses contain land items (mutually exclusive per row)
     if ($totalLandCost <= 0) {
+        $landCond = getLandExpensesSqlCondition('e', 'ec');
         $landExpStmt = $db->prepare("
-            SELECT 
-                COALESCE(SUM(CASE WHEN e.title LIKE 'قيمة الأرض%' OR e.title LIKE 'قيمة الارض%' OR ec.name = 'قيمة الأرض' THEN e.amount ELSE 0 END), 0) as l_price,
-                COALESCE(SUM(CASE WHEN e.title LIKE '%سعي%' OR ec.name = 'السعي' OR ec.name = 'سعي' OR e.description = 'سعي' THEN e.amount ELSE 0 END), 0) as l_brok,
-                COALESCE(SUM(CASE WHEN e.title LIKE '%ضريب%' OR ec.name = 'الضريبة' OR ec.name = 'ضريبة' OR e.description = 'ضريبة' THEN e.amount ELSE 0 END), 0) as l_tax
+            SELECT e.amount, e.title, e.description, ec.name as cat_name
             FROM expenses e
             LEFT JOIN expense_categories ec ON e.category_id = ec.id
             WHERE e.company_id = :cid AND e.project_id = :pid
-              AND (e.title NOT LIKE '%الدور الارض%' AND e.title NOT LIKE '%الدور الأرض%')
-              AND (
-                ec.name IN ('قيمة الأرض', 'السعي', 'سعي', 'الضريبة', 'ضريبة')
-                OR e.title LIKE 'قيمة الأرض%' OR e.title LIKE 'قيمة الارض%'
-                OR e.title LIKE 'السعي%' OR e.title LIKE 'سعي%'
-                OR e.title LIKE 'الضريبة%' OR e.title LIKE 'ضريبة%'
-                OR e.description IN ('قيمة الارض', 'قيمة الأرض', 'سعي', 'ضريبة')
-              )
+              AND (e.status IN ('deducted', 'approved') OR e.status IS NULL)
+              AND {$landCond}
         ");
         $landExpStmt->execute([':cid' => $companyId, ':pid' => $projectId]);
-        $landExpRow = $landExpStmt->fetch();
-        if ($landExpRow) {
-            $landPrice = (float)$landExpRow['l_price'];
-            $landBrokerage = (float)$landExpRow['l_brok'];
-            $landTax = (float)$landExpRow['l_tax'];
-            $totalLandCost = $landPrice + $landBrokerage + $landTax;
+        $landRows = $landExpStmt->fetchAll(PDO::FETCH_ASSOC);
+
+        foreach ($landRows as $lr) {
+            $amt = (float)$lr['amount'];
+            $t = trim((string)($lr['title'] ?? ''));
+            $d = trim((string)($lr['description'] ?? ''));
+            $c = trim((string)($lr['cat_name'] ?? ''));
+            $combined = $c . ' ' . $t . ' ' . $d;
+
+            // Priority: 1) Brokerage -> 2) Land Tax -> 3) Land Purchase Price (never double-count!)
+            if (mb_strpos($c, 'سعي') !== false || mb_strpos($t, 'سعي') !== false || mb_strpos($d, 'سعي') !== false) {
+                $landBrokerage += $amt;
+            } elseif (mb_strpos($c, 'ضريب') !== false || mb_strpos($t, 'ضريب') !== false || mb_strpos($d, 'ضريب') !== false) {
+                $landTax += $amt;
+            } elseif (
+                mb_strpos($combined, 'ارض') !== false ||
+                mb_strpos($combined, 'أرض') !== false
+            ) {
+                $landPrice += $amt;
+            }
         }
+        $totalLandCost = $landPrice + $landBrokerage + $landTax;
     }
 
     $constructionExpenses = max(0, $totalExpenses - $totalLandCost);
@@ -964,14 +971,18 @@ function getProjectStats(int $companyId, int $projectId, ?string $month = null, 
 function getLandExpensesSqlCondition(string $expAlias = 'e', string $catAlias = 'ec'): string {
     return "(
         (
-            {$catAlias}.name IN ('قيمة الأرض', 'السعي', 'سعي', 'الضريبة', 'ضريبة')
+            {$catAlias}.name IN ('قيمة الأرض', 'قيمة الارض', 'قيمة أرض', 'قيمة ارض', 'شراء الأرض', 'شراء الارض', 'السعي', 'سعي', 'الضريبة', 'ضريبة', 'ضريبة التصرفات العقارية')
             OR {$expAlias}.title LIKE 'قيمة الأرض%'
             OR {$expAlias}.title LIKE 'قيمة الارض%'
+            OR {$expAlias}.title LIKE 'قيمة أرض%'
+            OR {$expAlias}.title LIKE 'قيمة ارض%'
+            OR {$expAlias}.title LIKE 'شراء الأرض%'
+            OR {$expAlias}.title LIKE 'شراء الارض%'
             OR {$expAlias}.title LIKE 'السعي%'
             OR {$expAlias}.title LIKE 'سعي%'
             OR {$expAlias}.title LIKE 'الضريبة%'
             OR {$expAlias}.title LIKE 'ضريبة%'
-            OR {$expAlias}.description IN ('قيمة الارض', 'قيمة الأرض', 'سعي', 'ضريبة', 'قيمة شراء أرض المشروع', 'سعي ودلالة شراء أرض المشروع', 'ضريبة التصرفات العقارية للأرض')
+            OR {$expAlias}.description IN ('قيمة الارض', 'قيمة الأرض', 'قيمة ارض', 'قيمة أرض', 'سعي', 'ضريبة', 'قيمة شراء أرض المشروع', 'سعي ودلالة شراء أرض المشروع', 'ضريبة التصرفات العقارية للأرض')
         )
         AND ({$expAlias}.title NOT LIKE '%الدور الارض%' AND {$expAlias}.title NOT LIKE '%الدور الأرض%')
     )";
