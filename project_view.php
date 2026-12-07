@@ -279,6 +279,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         header('Location: project_view.php?id=' . $projectId . '&tab=tab-expenses');
         exit;
     }
+    elseif ($action === 'delete_expense') {
+        $expenseId = (int)($_POST['expense_id'] ?? 0);
+        $deleteReason = trim($_POST['delete_reason'] ?? '');
+        try {
+            $result = deleteExpenseRecord($expenseId, $currentUser, $deleteReason);
+            setFlash('success', $result['message']);
+        } catch (Exception $e) {
+            setFlash('error', 'فشل حذف الفاتورة: ' . $e->getMessage());
+        }
+        header('Location: project_view.php?id=' . $projectId . '&tab=tab-expenses');
+        exit;
+    }
     elseif ($action === 'add_daily_report') {
         $title = trim($_POST['title'] ?? '');
         $reportDate = !empty($_POST['report_date']) ? trim($_POST['report_date']) : date('Y-m-d');
@@ -1746,6 +1758,14 @@ require_once __DIR__ . '/includes/header.php';
                                             <a href="project_voucher_print.php?id=<?= $row['id'] ?>" target="_blank" class="inline-flex items-center bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold px-2.5 py-1.5 rounded-lg text-xs transition" title="طباعة سند الصرف A4">
                                                 <i class="fa-solid fa-print ml-1 text-slate-600"></i> سند A4
                                             </a>
+                                            <?php if (!isViewOnly()): ?>
+                                                <button type="button"
+                                                        onclick='openDeleteExpenseModal(<?= (int)$row["id"] ?>, <?= json_encode($row["title"] ?? "", JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>, <?= json_encode(formatMoney($row["amount"], $row["currency"]), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>, <?= json_encode($row["voucher_number"] ?: ("VCH-" . $row["id"]), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>, "project_view.php?id=<?= (int)$projectId ?>")'
+                                                        class="inline-flex items-center bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 font-bold px-2.5 py-1.5 rounded-lg text-xs transition"
+                                                        title="حذف هذه الفاتورة / المصروف">
+                                                    <i class="fa-solid fa-trash-can ml-1"></i> حذف
+                                                </button>
+                                            <?php endif; ?>
                                         </div>
                                     </td>
                                 </tr>

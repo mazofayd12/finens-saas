@@ -1626,6 +1626,162 @@ function editExpenseRecord(int $expenseId, array $data, array $currentUser): arr
 }
 
 /**
+ * Deletes an expense / voucher record with strict financial integrity,
+ * attachment cleanup, safe balance reversal, and Equals audit logging.
+ */
+function deleteExpenseRecord(int $expenseId, array $currentUser, string $deleteReason = ''): array {
+    ensureAuditLogsTable();
+    ensureExpenseAttachmentsTable();
+    ensureSafeBalancesTable();
+
+    $db = getDBConnection();
+    $companyId = (int)($currentUser['active_company_id'] ?? $currentUser['company_id'] ?? 0);
+    if ($companyId <= 0 || $expenseId <= 0) {
+        throw new Exception('معرف الفاتورة أو الشركة غير صالح.');
+    }
+
+    // 1. Fetch existing expense scoped to company
+    $stmt = $db->prepare("
+        SELECT e.*, c.name as category_name, p.name as project_name, u.name as creator_name
+        FROM expenses e
+        LEFT JOIN expense_categories c ON e.category_id = c.id
+        LEFT JOIN projects p ON e.project_id = p.id
+        LEFT JOIN users u ON e.user_id = u.id
+        WHERE e.id = :id AND e.company_id = :cid
+        LIMIT 1
+    ");
+    $stmt->execute([':id' => $expenseId, ':cid' => $companyId]);
+    $oldExp = $stmt->fetch(PDO::FETCH_ASSOC);
+
+    if (!$oldExp) {
+        throw new Exception('الفاتورة أو المصروف المحدد غير موجود أو تم حذفه مسبقاً.');
+    }
+
+    // 2. Collect physical attachment file paths before deleting DB records
+    $attStmt = $db->prepare("SELECT file_path FROM expense_attachments WHERE expense_id = :eid AND company_id = :cid");
+    $attStmt->execute([':eid' => $expenseId, ':cid' => $companyId]);
+    $filePathsToDelete = $attStmt->fetchAll(PDO::FETCH_COLUMN) ?: [];
+    if (!empty($oldExp['invoice_attachment']) && !in_array($oldExp['invoice_attachment'], $filePathsToDelete, true)) {
+        $filePathsToDelete[] = $oldExp['invoice_attachment'];
+    }
+
+    $voucherRef = $oldExp['voucher_number'] ?: ('VCH-' . $expenseId);
+    $oldTotal = (float)$oldExp['amount'];
+    $expCurr = !empty($oldExp['currency']) ? $oldExp['currency'] : 'ج.م';
+    $safeTxId = (int)($oldExp['safe_transaction_id'] ?? 0);
+    $safeId = (int)($oldExp['safe_id'] ?? 0);
+    $wasDeducted = in_array($oldExp['status'] ?? 'deducted', ['deducted', 'approved'], true) && $safeTxId > 0 && $safeId > 0;
+    $deleteReason = trim($deleteReason);
+
+    $db->beginTransaction();
+    try {
+        // 3. Remove attachment rows
+        $db->prepare("DELETE FROM expense_attachments WHERE expense_id = :eid AND company_id = :cid")
+           ->execute([':eid' => $expenseId, ':cid' => $companyId]);
+
+        // 4. Remove expense row
+        $db->prepare("DELETE FROM expenses WHERE id = :id AND company_id = :cid")
+           ->execute([':id' => $expenseId, ':cid' => $companyId]);
+
+        // 5. Reverse financial deduction from safe_transactions & resync safe balances
+        if ($safeTxId > 0 && $safeId > 0) {
+            $txCurrStmt = $db->prepare("SELECT currency FROM safe_transactions WHERE id = :txid AND company_id = :cid LIMIT 1");
+            $txCurrStmt->execute([':txid' => $safeTxId, ':cid' => $companyId]);
+            $txCurr = $txCurrStmt->fetchColumn() ?: $expCurr;
+
+            $db->prepare("DELETE FROM safe_transactions WHERE id = :txid AND company_id = :cid")
+               ->execute([':txid' => $safeTxId, ':cid' => $companyId]);
+
+            $remStmt = $db->prepare("SELECT COUNT(*) FROM safe_transactions WHERE safe_id = :sid");
+            $remStmt->execute([':sid' => $safeId]);
+            $remainingCount = (int)$remStmt->fetchColumn();
+
+            if ($remainingCount === 0) {
+                $db->prepare("UPDATE safes SET balance = 0.00 WHERE id = :sid")->execute([':sid' => $safeId]);
+                $db->prepare("UPDATE safe_balances SET balance = 0.00, updated_at = :now WHERE safe_id = :sid")
+                   ->execute([':now' => date('Y-m-d H:i:s'), ':sid' => $safeId]);
+            } else {
+                $remCurrStmt = $db->prepare("SELECT COUNT(*) FROM safe_transactions WHERE safe_id = :sid AND currency = :curr");
+                $remCurrStmt->execute([':sid' => $safeId, ':curr' => $txCurr]);
+                if ((int)$remCurrStmt->fetchColumn() === 0) {
+                    $db->prepare("UPDATE safe_balances SET balance = 0.00, updated_at = :now WHERE safe_id = :sid AND currency = :curr")
+                       ->execute([':now' => date('Y-m-d H:i:s'), ':sid' => $safeId, ':curr' => $txCurr]);
+                }
+            }
+            syncSafeBalances($safeId);
+        }
+
+        // 6. Record audit log in Equals
+        $summaryText = "حذف نهائي لسند صرف / فاتورة رقم {$voucherRef}: {$oldExp['title']} بمبلغ " . formatMoney($oldTotal, $expCurr);
+        if (!empty($oldExp['project_name'])) {
+            $summaryText .= " | مشروع: {$oldExp['project_name']}";
+        }
+        if ($wasDeducted) {
+            $summaryText .= " (تم استرداد المبلغ للخزنة تلقائياً)";
+        }
+        if ($deleteReason !== '') {
+            $summaryText .= " (سبب الحذف: {$deleteReason})";
+        }
+
+        $oldValues = [
+            'id' => $expenseId,
+            'voucher_number' => $voucherRef,
+            'title' => $oldExp['title'],
+            'amount' => $oldTotal,
+            'currency' => $expCurr,
+            'tax_amount' => (float)($oldExp['tax_amount'] ?? 0),
+            'category_name' => $oldExp['category_name'] ?: 'مصروف عام',
+            'project_id' => $oldExp['project_id'],
+            'project_name' => $oldExp['project_name'] ?? null,
+            'expense_date' => $oldExp['expense_date'],
+            'beneficiary_name' => $oldExp['beneficiary_name'] ?? null,
+            'status' => $oldExp['status'] ?? 'deducted',
+            'delete_reason' => $deleteReason
+        ];
+
+        recordAuditLog(
+            $companyId,
+            (int)$currentUser['id'],
+            $currentUser['name'] ?? 'مستخدم',
+            $currentUser['role'] ?? 'user',
+            'delete',
+            'expenses',
+            $expenseId,
+            $voucherRef,
+            $summaryText,
+            $oldValues,
+            null
+        );
+
+        $db->commit();
+    } catch (Exception $e) {
+        if ($db->inTransaction()) {
+            $db->rollBack();
+        }
+        throw $e;
+    }
+
+    // 7. Unlink physical attachment files after DB commit succeeds
+    foreach ($filePathsToDelete as $relPath) {
+        $fullPath = APP_PATH . '/' . ltrim((string)$relPath, '/');
+        if (!empty($relPath) && file_exists($fullPath) && is_file($fullPath)) {
+            @unlink($fullPath);
+        }
+    }
+
+    $msg = $wasDeducted
+        ? "تم حذف الفاتورة ({$voucherRef}) نهائياً واسترداد مبلغ " . formatMoney($oldTotal, $expCurr) . " إلى رصيد الخزنة بنجاح."
+        : "تم حذف الفاتورة ({$voucherRef}) ومرفقاتها من السجل بنجاح.";
+
+    return [
+        'success' => true,
+        'message' => $msg,
+        'voucher_number' => $voucherRef,
+        'refunded' => $wasDeducted
+    ];
+}
+
+/**
  * Ensures project_blueprints table exists.
  */
 function ensureProjectBlueprintsTable(): void {

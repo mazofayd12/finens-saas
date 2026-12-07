@@ -568,6 +568,76 @@ if (!empty($activeCompanyId)) {
         </div>
     </div>
 
+    <!-- MODAL: DELETE EXPENSE / INVOICE -->
+    <div id="delete-expense-modal" class="modal-container fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto">
+        <div class="modal-backdrop fixed inset-0" onclick="closeModal('delete-expense-modal')"></div>
+        <div class="relative bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 modal-animate-enter z-10 border border-slate-100">
+            <div class="flex items-center justify-between pb-3 border-b border-slate-100 mb-4">
+                <div class="flex items-center space-x-2 space-x-reverse">
+                    <div class="w-10 h-10 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center font-bold text-lg">
+                        <i class="fa-solid fa-trash-can"></i>
+                    </div>
+                    <div>
+                        <h3 class="font-black text-slate-900 text-base">حذف الفاتورة / المصروف نهائياً</h3>
+                        <p class="text-[11px] text-slate-500">إزالة الفاتورة واسترداد المبلغ للخزنة إن كان مخصوماً</p>
+                    </div>
+                </div>
+                <button type="button" onclick="closeModal('delete-expense-modal')" class="text-slate-400 hover:text-slate-600 text-lg">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+
+            <form id="delete_expense_form" action="expenses.php" method="POST" class="space-y-4">
+                <?= getCSRFInput() ?>
+                <input type="hidden" name="action" value="delete_expense">
+                <input type="hidden" name="expense_id" id="delete_expense_id" value="">
+                <input type="hidden" name="redirect_url" id="delete_expense_redirect_url" value="">
+
+                <div class="bg-rose-50/70 border border-rose-200 rounded-2xl p-4 space-y-1.5 text-xs">
+                    <div class="flex justify-between items-center">
+                        <span class="text-slate-500 font-bold">رقم السند / الفاتورة:</span>
+                        <strong class="text-slate-900 font-mono font-black" id="delete_expense_voucher">--</strong>
+                    </div>
+                    <div class="flex justify-between items-center">
+                        <span class="text-slate-500 font-bold">بيان المصروف:</span>
+                        <strong class="text-slate-900 font-black truncate max-w-[200px]" id="delete_expense_title">--</strong>
+                    </div>
+                    <div class="flex justify-between items-center pt-1.5 border-t border-rose-200">
+                        <span class="text-slate-700 font-bold">المبلغ:</span>
+                        <strong class="text-rose-600 font-black text-sm font-mono" id="delete_expense_amount">--</strong>
+                    </div>
+                </div>
+
+                <div id="delete_expense_refund_notice" class="p-3 bg-amber-50 rounded-xl border border-amber-200 text-[11px] text-amber-900 space-y-1">
+                    <div class="flex items-center space-x-1.5 space-x-reverse font-bold">
+                        <i class="fa-solid fa-rotate-left text-amber-600"></i>
+                        <span>تنبيه الأثر المالي والرقابي:</span>
+                    </div>
+                    <p>• سيتم حذف الفاتورة وكافة مرفقاتها من السجلات نهائياً.</p>
+                    <p id="delete_expense_safe_line">• إذا كان المبلغ مخصوماً من الخزنة فسيتم إلغاء الخصم واسترداده لرصيد الخزنة تلقائياً.</p>
+                    <p>• سيتم توثيق عملية الحذف في سجل الرقابة (Equals) باسمك وتوقيتك.</p>
+                </div>
+
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1.5">
+                        سبب الحذف <span class="text-slate-400 font-normal">(اختياري - للتوثيق في سجل Equals)</span>
+                    </label>
+                    <input type="text" name="delete_reason" id="delete_expense_reason" placeholder="مثال: فاتورة مكررة، خطأ في الإدخال..." class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-xs focus:bg-white focus:ring-2 focus:ring-rose-500 focus:outline-none">
+                </div>
+
+                <div class="flex items-center space-x-2 space-x-reverse pt-2">
+                    <button type="submit" class="flex-1 bg-rose-600 hover:bg-rose-700 text-white font-bold py-2.5 px-4 rounded-xl shadow-md transition text-xs sm:text-sm flex items-center justify-center space-x-1.5 space-x-reverse">
+                        <i class="fa-solid fa-trash-can ml-1.5"></i>
+                        <span>تأكيد حذف الفاتورة نهائياً</span>
+                    </button>
+                    <button type="button" onclick="closeModal('delete-expense-modal')" class="bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold py-2.5 px-4 rounded-xl transition text-xs">
+                        إلغاء
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <!-- Scripts -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <script src="assets/js/app.js"></script>
@@ -653,6 +723,22 @@ if (!empty($activeCompanyId)) {
         document.getElementById('reject_expense_title').innerText = title || '-';
         document.getElementById('reject_expense_amount').innerText = amountStr || '0.00';
         openModal('reject-expense-modal');
+    }
+
+    function openDeleteExpenseModal(expenseId, title, amountStr, voucherNo, postUrl) {
+        var form = document.getElementById('delete_expense_form');
+        if (postUrl) {
+            form.setAttribute('action', postUrl);
+        } else {
+            form.setAttribute('action', window.location.pathname.split('/').pop() + window.location.search);
+        }
+        document.getElementById('delete_expense_id').value = expenseId;
+        document.getElementById('delete_expense_redirect_url').value = window.location.href;
+        document.getElementById('delete_expense_voucher').innerText = voucherNo || ('VCH-' + expenseId);
+        document.getElementById('delete_expense_title').innerText = title || '-';
+        document.getElementById('delete_expense_amount').innerText = amountStr || '0.00';
+        document.getElementById('delete_expense_reason').value = '';
+        openModal('delete-expense-modal');
     }
 
     document.addEventListener('DOMContentLoaded', function() {

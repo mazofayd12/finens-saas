@@ -337,6 +337,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
 
 // Action: Edit Expense / Voucher
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'edit_expense') {
+    requireNotViewOnly();
     if (!verifyCSRFToken($_POST['csrf_token'] ?? '')) {
         die('خطأ في التحقق من صحة الطلب');
     }
@@ -347,6 +348,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         setFlash('success', $result['message']);
     } catch (Exception $e) {
         setFlash('error', 'فشل تعديل السند: ' . $e->getMessage());
+    }
+    header('Location: ' . $redirectUrl);
+    exit;
+}
+
+// Action: Delete Expense / Voucher
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['action'] === 'delete_expense') {
+    requireNotViewOnly();
+    if (!verifyCSRFToken($_POST['csrf_token'] ?? '')) {
+        die('خطأ في التحقق من صحة الطلب');
+    }
+    $expenseId = (int)($_POST['expense_id'] ?? 0);
+    $deleteReason = trim($_POST['delete_reason'] ?? '');
+    $redirectUrl = trim($_POST['redirect_url'] ?? 'project_vouchers.php');
+    try {
+        $result = deleteExpenseRecord($expenseId, $currentUser, $deleteReason);
+        setFlash('success', $result['message']);
+    } catch (Exception $e) {
+        setFlash('error', 'فشل حذف الفاتورة: ' . $e->getMessage());
     }
     header('Location: ' . $redirectUrl);
     exit;
@@ -788,6 +808,15 @@ $canApprove = canApproveExpenses();
                                         <a href="project_voucher_print.php?id=<?= $v['id'] ?>" target="_blank" class="inline-flex items-center bg-slate-900 hover:bg-slate-800 text-white font-bold px-3 py-1.5 rounded-xl text-xs transition shadow-xs" title="طباعة سند A4">
                                             <i class="fa-solid fa-print ml-1 text-slate-300"></i> طباعة A4
                                         </a>
+                                        <?php if (!isViewOnly()): ?>
+                                            <?php $vCurr = !empty($v['currency']) ? $v['currency'] : $currency; ?>
+                                            <button type="button"
+                                                    onclick='openDeleteExpenseModal(<?= (int)$v["id"] ?>, <?= json_encode($v["title"] ?? "", JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>, <?= json_encode(formatMoney($v["amount"], $vCurr), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>, <?= json_encode($v["voucher_number"] ?: ("VCH-" . $v["id"]), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>, "project_vouchers.php")'
+                                                    class="inline-flex items-center bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 font-bold px-2.5 py-1.5 rounded-xl text-xs transition"
+                                                    title="حذف هذه الفاتورة / السند">
+                                                <i class="fa-solid fa-trash-can ml-1"></i> حذف
+                                            </button>
+                                        <?php endif; ?>
                                     </div>
                                 </td>
                             </tr>
@@ -929,6 +958,14 @@ $canApprove = canApproveExpenses();
                             <a href="project_voucher_print.php?id=<?= $v['id'] ?>" target="_blank" class="inline-flex items-center bg-slate-900 hover:bg-slate-800 text-white font-bold px-2.5 py-1.5 rounded-xl text-xs transition">
                                 <i class="fa-solid fa-print ml-1 text-slate-300"></i> طباعة A4
                             </a>
+                            <?php if (!isViewOnly()): ?>
+                                <?php $mVCurr = !empty($v['currency']) ? $v['currency'] : $currency; ?>
+                                <button type="button"
+                                        onclick='openDeleteExpenseModal(<?= (int)$v["id"] ?>, <?= json_encode($v["title"] ?? "", JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>, <?= json_encode(formatMoney($v["amount"], $mVCurr), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>, <?= json_encode($v["voucher_number"] ?: ("VCH-" . $v["id"]), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>, "project_vouchers.php")'
+                                        class="inline-flex items-center bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 font-bold px-2.5 py-1.5 rounded-xl text-xs transition">
+                                    <i class="fa-solid fa-trash-can ml-1"></i> حذف
+                                </button>
+                            <?php endif; ?>
                         </div>
                     </div>
                 </div>

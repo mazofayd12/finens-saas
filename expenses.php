@@ -412,6 +412,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
     }
+
+    // Action: Delete Expense / Invoice
+    elseif ($action === 'delete_expense') {
+        $expenseId = (int)($_POST['expense_id'] ?? 0);
+        $deleteReason = trim($_POST['delete_reason'] ?? '');
+        $redirectUrl = trim($_POST['redirect_url'] ?? 'expenses.php');
+
+        try {
+            $result = deleteExpenseRecord($expenseId, $currentUser, $deleteReason);
+            setFlash('success', $result['message']);
+        } catch (Exception $e) {
+            setFlash('error', 'فشل حذف الفاتورة: ' . $e->getMessage());
+        }
+        header('Location: ' . $redirectUrl);
+        exit;
+    }
 }
 
 // Fetch categories for filtering
@@ -846,15 +862,26 @@ $canApprove = canApproveExpenses();
                                     <?= htmlspecialchars($exp['user_name'] ?? 'مستخدم') ?>
                                 </td>
                                 <td class="p-3.5 whitespace-nowrap text-center no-print">
-                                    <?php if (!empty($exp['project_id']) || !empty($exp['voucher_number'])): ?>
-                                        <a href="project_voucher_print.php?id=<?= $exp['id'] ?>" target="_blank" class="bg-amber-50 hover:bg-amber-100 text-amber-800 px-2 py-1 rounded-lg text-[11px] font-bold transition border border-amber-200 inline-flex items-center">
-                                            <i class="fa-solid fa-print ml-1"></i> سند A4
-                                        </a>
-                                    <?php else: ?>
-                                        <button onclick='printVoucher(<?= json_encode($exp) ?>, "<?= htmlspecialchars($currentUser['company_name'] ?? 'الشركة') ?>", "<?= !empty($exp['currency']) ? $exp['currency'] : $currency ?>")' class="bg-slate-100 hover:bg-slate-200 text-slate-700 px-2 py-1 rounded-lg text-[11px] font-bold transition">
-                                            <i class="fa-solid fa-receipt ml-1"></i> طباعة سند
-                                        </button>
-                                    <?php endif; ?>
+                                    <div class="inline-flex items-center justify-center gap-1.5">
+                                        <?php if (!empty($exp['project_id']) || !empty($exp['voucher_number'])): ?>
+                                            <a href="project_voucher_print.php?id=<?= $exp['id'] ?>" target="_blank" class="bg-amber-50 hover:bg-amber-100 text-amber-800 px-2 py-1 rounded-lg text-[11px] font-bold transition border border-amber-200 inline-flex items-center">
+                                                <i class="fa-solid fa-print ml-1"></i> سند A4
+                                            </a>
+                                        <?php else: ?>
+                                            <button onclick='printVoucher(<?= json_encode($exp) ?>, "<?= htmlspecialchars($currentUser['company_name'] ?? 'الشركة') ?>", "<?= !empty($exp['currency']) ? $exp['currency'] : $currency ?>")' class="bg-slate-100 hover:bg-slate-200 text-slate-700 px-2 py-1 rounded-lg text-[11px] font-bold transition">
+                                                <i class="fa-solid fa-receipt ml-1"></i> طباعة سند
+                                            </button>
+                                        <?php endif; ?>
+                                        <?php if (!isViewOnly()): ?>
+                                            <?php $dExpCurr = !empty($exp['currency']) ? $exp['currency'] : $currency; ?>
+                                            <button type="button"
+                                                    onclick='openDeleteExpenseModal(<?= (int)$exp["id"] ?>, <?= json_encode($exp["title"] ?? "", JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>, <?= json_encode(formatMoney($exp["amount"], $dExpCurr), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>, <?= json_encode($exp["voucher_number"] ?: ("#" . $exp["id"]), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>, "expenses.php")'
+                                                    class="bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 px-2 py-1 rounded-lg text-[11px] font-bold transition inline-flex items-center"
+                                                    title="حذف هذه الفاتورة / المصروف">
+                                                <i class="fa-solid fa-trash-can ml-1"></i> حذف
+                                            </button>
+                                        <?php endif; ?>
+                                    </div>
                                 </td>
                             </tr>
                         <?php endforeach; ?>
@@ -1009,6 +1036,14 @@ $canApprove = canApproveExpenses();
                                 <button onclick='printVoucher(<?= json_encode($exp) ?>, "<?= htmlspecialchars($currentUser['company_name'] ?? 'الشركة') ?>", "<?= $expCurr ?>")' class="inline-flex items-center bg-slate-100 hover:bg-rose-50 hover:text-rose-600 text-slate-700 px-3 py-1.5 rounded-xl text-xs font-bold transition border border-slate-200">
                                     <i class="fa-solid fa-receipt ml-1.5 text-rose-500"></i>
                                     <span>سند</span>
+                                </button>
+                            <?php endif; ?>
+                            <?php if (!isViewOnly()): ?>
+                                <button type="button"
+                                        onclick='openDeleteExpenseModal(<?= (int)$exp["id"] ?>, <?= json_encode($exp["title"] ?? "", JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>, <?= json_encode(formatMoney($exp["amount"], $expCurr), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>, <?= json_encode($exp["voucher_number"] ?: ("#" . $exp["id"]), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?>, "expenses.php")'
+                                        class="inline-flex items-center bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 px-2.5 py-1.5 rounded-xl text-xs font-bold transition">
+                                    <i class="fa-solid fa-trash-can ml-1"></i>
+                                    <span>حذف</span>
                                 </button>
                             <?php endif; ?>
                         </div>
