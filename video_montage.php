@@ -22,8 +22,18 @@ if (empty($activeCompanyId)) {
 }
 
 $db = getDBConnection();
+$db->exec("
+    CREATE TABLE IF NOT EXISTS montage_outros (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tenant_id INTEGER NOT NULL,
+        name VARCHAR(150) NOT NULL,
+        file_path VARCHAR(255) NOT NULL,
+        is_default INTEGER DEFAULT 0,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )
+");
 
-// Handle POST Actions (Upload Frame, Delete Frame, Set Default Frame, Save Outro Settings)
+// Handle POST Actions (Upload Frame, Delete Frame, Set Default Frame, Upload/Delete Outro Video)
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     requireNotViewOnly();
     if (!verifyCSRFToken($_POST['csrf_token'] ?? '')) {
@@ -106,12 +116,80 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         header('Location: video_montage.php' . $redirectQuery);
         exit;
     }
+
+    if ($action === 'upload_outro') {
+        $outroName = trim($_POST['outro_name'] ?? 'خاتمة الشركة');
+        $setDefault = !empty($_POST['is_default']) ? 1 : 0;
+
+        if (!isset($_FILES['outro_file']) || $_FILES['outro_file']['error'] !== UPLOAD_ERR_OK) {
+            setFlash('error', 'يرجى اختيار ملف فيديو الـ Outro (MP4 / MOV / WebM).');
+            header('Location: video_montage.php' . $redirectQuery);
+            exit;
+        }
+
+        $origName = $_FILES['outro_file']['name'];
+        $ext = strtolower(pathinfo($origName, PATHINFO_EXTENSION));
+        if (!in_array($ext, ['mp4', 'mov', 'webm', 'm4v'])) {
+            setFlash('error', 'صيغة فيديو الـ Outro يجب أن تكون MP4 أو MOV أو WebM.');
+            header('Location: video_montage.php' . $redirectQuery);
+            exit;
+        }
+
+        $relDir = "uploads/montage_outros/{$activeCompanyId}";
+        $absDir = APP_PATH . '/' . $relDir;
+        if (!is_dir($absDir)) {
+            mkdir($absDir, 0755, true);
+        }
+
+        $safeName = 'outro_' . time() . '_' . bin2hex(random_bytes(4)) . '.' . $ext;
+        if (move_uploaded_file($_FILES['outro_file']['tmp_name'], $absDir . '/' . $safeName)) {
+            $relPath = $relDir . '/' . $safeName;
+            if ($setDefault) {
+                $db->prepare("UPDATE montage_outros SET is_default = 0 WHERE tenant_id = :tid")->execute([':tid' => $activeCompanyId]);
+            }
+            $db->prepare("
+                INSERT INTO montage_outros (tenant_id, name, file_path, is_default, created_at)
+                VALUES (:tid, :name, :fpath, :def, :now)
+            ")->execute([
+                ':tid' => $activeCompanyId,
+                ':name' => $outroName ?: 'خاتمة الشركة',
+                ':fpath' => $relPath,
+                ':def' => $setDefault,
+                ':now' => date('Y-m-d H:i:s')
+            ]);
+            setFlash('success', 'تم رفع وحفظ فيديو الـ Outro بنجاح وسيُستخدم تلقائياً!');
+        } else {
+            setFlash('error', 'فشل حفظ ملف فيديو الـ Outro على السيرفر.');
+        }
+        header('Location: video_montage.php' . $redirectQuery);
+        exit;
+    }
+
+    if ($action === 'delete_outro') {
+        $outroId = (int)($_POST['outro_id'] ?? 0);
+        $stmt = $db->prepare("SELECT file_path FROM montage_outros WHERE id = :id AND tenant_id = :tid LIMIT 1");
+        $stmt->execute([':id' => $outroId, ':tid' => $activeCompanyId]);
+        $row = $stmt->fetch();
+        if ($row) {
+            $full = APP_PATH . '/' . $row['file_path'];
+            if (file_exists($full)) @unlink($full);
+            $db->prepare("DELETE FROM montage_outros WHERE id = :id AND tenant_id = :tid")->execute([':id' => $outroId, ':tid' => $activeCompanyId]);
+            setFlash('success', 'تم حذف فيديو الـ Outro بنجاح.');
+        }
+        header('Location: video_montage.php' . $redirectQuery);
+        exit;
+    }
 }
 
 // Fetch tenant's saved frames
 $framesStmt = $db->prepare("SELECT * FROM montage_frames WHERE tenant_id = :tid ORDER BY is_default DESC, id DESC");
 $framesStmt->execute([':tid' => $activeCompanyId]);
 $savedFrames = $framesStmt->fetchAll(PDO::FETCH_ASSOC);
+
+// Fetch tenant's saved Outro videos
+$outrosStmt = $db->prepare("SELECT * FROM montage_outros WHERE tenant_id = :tid ORDER BY is_default DESC, id DESC");
+$outrosStmt->execute([':tid' => $activeCompanyId]);
+$savedOutros = $outrosStmt->fetchAll(PDO::FETCH_ASSOC);
 
 // Fetch tenant's projects (for the Project Reports Shortcut importer)
 $projectsList = [];
@@ -449,14 +527,25 @@ include_once __DIR__ . '/includes/header.php';
                         <option value="5">5 ثوانٍ لكل صورة</option>
                     </select>
                 </div>
+                <div class="sm:col-span-2">
+                    <label class="block text-[11px] font-bold text-slate-600 mb-1">سرعة الفيديوهات المرفقة (Slow Motion / Normal / Fast)</label>
+                    <select id="global_video_speed_select" onchange="updateTotalDurationBadge()" class="w-full bg-rose-50/50 border border-rose-200 text-rose-950 rounded-xl px-3 py-2 font-bold">
+                        <option value="clip" selected>حسب سرعة كل فيديو في الشريط (الافتراضي: عادي 1x — السرعة الأصلية)</option>
+                        <option value="0.5">Slow Motion بطيء جداً (0.5x)</option>
+                        <option value="0.75">Slow Motion بطيء خفيف (0.75x)</option>
+                        <option value="1">عادي — السرعة الأصلية بالضبط (1x Normal)</option>
+                        <option value="1.5">سريع (1.5x Fast)</option>
+                        <option value="2">سريع جداً (2x Fast)</option>
+                    </select>
+                </div>
             </div>
 
             <!-- Intro & Watermark Toggles -->
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
                 <div class="p-3 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
                     <label for="enable_intro_chk" class="text-xs font-bold text-slate-800 cursor-pointer flex items-center gap-2">
-                        <input type="checkbox" id="enable_intro_chk" checked onchange="updateTotalDurationBadge(); drawPreviewFrame();" class="rounded text-indigo-600 w-4 h-4">
-                        <span>مقدمة افتتاحية بشعار الشركة (Intro)</span>
+                        <input type="checkbox" id="enable_intro_chk" onchange="updateTotalDurationBadge(); drawPreviewFrame();" class="rounded text-indigo-600 w-4 h-4">
+                        <span>مقدمة افتتاحية بالشعار (Intro اختياري)</span>
                     </label>
                     <input type="text" id="intro_title_input" value="<?= htmlspecialchars($preloadedProject['name'] ?? 'تقرير الإنجاز الميداني') ?>" placeholder="عنوان المقدمة..." oninput="drawPreviewFrame()" class="w-full bg-white border border-slate-300 rounded-xl px-3 py-1.5 text-xs font-bold">
                 </div>
@@ -465,39 +554,82 @@ include_once __DIR__ . '/includes/header.php';
                         <input type="checkbox" id="enable_watermark_chk" checked onchange="drawPreviewFrame()" class="rounded text-indigo-600 w-4 h-4">
                         <span>علامة مائية بشعار الشركة في الزاوية</span>
                     </label>
-                    <span class="text-[10px] text-slate-500">يظهر شعار الشركة بشكل أنيق طوال مدة العرض لحماية الفيديو</span>
+                    <span class="text-[10px] text-slate-500">يظهر شعار الشركة على اللقطات بدون التأثير على فيديو الـ Outro</span>
                 </div>
             </div>
 
-            <!-- Outro Toggle & Fields -->
-            <div class="p-3.5 bg-emerald-50/50 rounded-2xl border border-emerald-200 space-y-3">
-                <div class="flex items-center justify-between">
-                    <label for="enable_outro_chk" class="text-xs font-bold text-slate-800 cursor-pointer flex items-center gap-2">
-                        <input type="checkbox" id="enable_outro_chk" checked onchange="updateTotalDurationBadge(); drawPreviewFrame();" class="rounded text-indigo-600 w-4 h-4">
-                        <span>إضافة مشهد خاتمة (Outro بشعار الشركة) في نهاية الفيديو</span>
-                    </label>
-                    <span class="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">موصى به</span>
+            <!-- Custom Video Outro Manager (Uploaded Video as Outro) -->
+            <div class="p-4 bg-emerald-50/60 rounded-2xl border border-emerald-200 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                        <h4 class="text-xs font-black text-emerald-950 flex items-center gap-1.5">
+                            <i class="fa-solid fa-clapperboard text-emerald-600"></i>
+                            <span>فيديو الخاتمة (Outro فيديو مرفق في نهاية المونتاج)</span>
+                        </h4>
+                        <p class="text-[10px] text-emerald-800/80 mt-0.5">ارفق فيديو الخاتمة الجاهز لشركتك ليتم دمجه تلقائياً في نهاية كل فيديو مونتاج</p>
+                    </div>
+                    <button type="button" onclick="openModal('upload-outro-modal')" class="text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-xl transition flex items-center gap-1 shadow-xs">
+                        <i class="fa-solid fa-cloud-arrow-up"></i>
+                        <span>رفع وحفظ Outro دائم</span>
+                    </button>
                 </div>
-                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-                    <div>
-                        <label class="block text-[11px] font-bold text-slate-600 mb-1">اسم الشركة في الخاتمة</label>
-                        <input type="text" id="outro_title_input" value="<?= htmlspecialchars($companyName) ?>" oninput="drawPreviewFrame()" class="w-full bg-white border border-slate-300 rounded-xl px-3 py-1.5 font-bold">
-                    </div>
-                    <div>
-                        <label class="block text-[11px] font-bold text-slate-600 mb-1">النص الفرعي / رقم التواصل</label>
-                        <input type="text" id="outro_subtitle_input" value="<?= htmlspecialchars($preloadedProject['name'] ?? $companyPhone) ?>" placeholder="مثال: للتواصل 05xxxxxxxx" oninput="drawPreviewFrame()" class="w-full bg-white border border-slate-300 rounded-xl px-3 py-1.5 font-bold">
-                    </div>
-                    <div>
-                        <label class="block text-[11px] font-bold text-slate-600 mb-1">لون الخلفية</label>
-                        <div class="flex items-center gap-2">
-                            <input type="color" id="outro_bg_color" value="<?= htmlspecialchars($companyColor) ?>" onchange="drawPreviewFrame()" class="w-10 h-8 rounded-lg border border-slate-300 cursor-pointer p-0.5 bg-white">
-                            <span class="text-[11px] text-slate-500">تدرج متناسق</span>
+
+                <!-- Saved Outro Videos Grid -->
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5" id="outros_selector_grid">
+                    <!-- No Outro -->
+                    <label class="cursor-pointer rounded-2xl border-2 p-2 flex flex-col items-center justify-center text-center gap-1 transition bg-white <?= empty($savedOutros) ? 'border-emerald-600 bg-emerald-50' : 'border-slate-200' ?>" id="outro_card_none">
+                        <input type="radio" name="selected_outro" value="none" <?= empty($savedOutros) ? 'checked' : '' ?> onchange="selectMontageOutro('none', '', '')" class="hidden">
+                        <div class="w-10 h-14 rounded-xl bg-slate-100 border border-dashed border-slate-300 flex items-center justify-center text-slate-400">
+                            <i class="fa-solid fa-ban"></i>
                         </div>
+                        <span class="text-[11px] font-bold text-slate-600">بدون Outro</span>
+                    </label>
+
+                    <!-- Saved Outro Videos -->
+                    <?php foreach ($savedOutros as $oidx => $ou): ?>
+                        <?php $isDefOutro = ($ou['is_default'] || $oidx === 0); ?>
+                        <div class="relative group rounded-2xl border-2 p-2 flex flex-col items-center justify-between text-center gap-1 transition <?= $isDefOutro ? 'border-emerald-600 bg-white shadow-xs' : 'border-slate-200 bg-white' ?>" id="outro_card_<?= $ou['id'] ?>">
+                            <label class="cursor-pointer w-full flex flex-col items-center gap-1">
+                                <input type="radio" name="selected_outro" value="<?= htmlspecialchars($ou['file_path']) ?>" <?= $isDefOutro ? 'checked' : '' ?> onchange="selectMontageOutro('video', '<?= htmlspecialchars($ou['file_path']) ?>', '<?= $ou['id'] ?>')" class="hidden">
+                                <div class="w-12 h-14 rounded-xl bg-emerald-950 text-emerald-300 flex items-center justify-center text-lg overflow-hidden relative">
+                                    <i class="fa-solid fa-film"></i>
+                                    <span class="absolute bottom-0.5 right-0.5 bg-emerald-600 text-white text-[8px] px-1 rounded">MP4</span>
+                                </div>
+                                <span class="text-[11px] font-bold text-slate-800 truncate w-full"><?= htmlspecialchars($ou['name']) ?></span>
+                            </label>
+                            <form method="POST" onsubmit="return confirm('حذف فيديو الـ Outro هذا نهائياً؟')" class="absolute top-1 left-1 opacity-0 group-hover:opacity-100 transition">
+                                <?= getCSRFInput() ?>
+                                <input type="hidden" name="action" value="delete_outro">
+                                <input type="hidden" name="outro_id" value="<?= $ou['id'] ?>">
+                                <input type="hidden" name="redirect_query" value="<?= htmlspecialchars($_SERVER['QUERY_STRING'] ?? '') ?>">
+                                <button type="submit" class="w-5 h-5 rounded-full bg-rose-600 text-white text-[10px] flex items-center justify-center shadow-xs" title="حذف">
+                                    <i class="fa-solid fa-xmark"></i>
+                                </button>
+                            </form>
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+
+                <!-- Quick one-off local Outro video picker -->
+                <div class="pt-2 border-t border-emerald-200/70 space-y-2">
+                    <label class="block text-[11px] font-bold text-emerald-900">
+                        <i class="fa-solid fa-video ml-1"></i> أو أرفق فيديو Outro مباشرة من جهازك لهذه المرة:
+                    </label>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <input type="file" id="quick_outro_video_input" accept="video/*" onchange="handleQuickOutroFile(this)" class="flex-1 min-w-[200px] text-xs text-slate-600 file:ml-2 file:py-1.5 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-emerald-600 file:text-white hover:file:bg-emerald-700 border border-emerald-200 rounded-xl p-1 bg-white">
+                        <button type="button" id="btn_clear_quick_outro" onclick="clearQuickOutroFile()" class="hidden text-[11px] font-bold text-rose-600 bg-rose-50 px-2.5 py-1.5 rounded-xl border border-rose-200">
+                            إزالة المرفق
+                        </button>
                     </div>
+                    <p id="quick_outro_status" class="hidden text-[10px] font-bold text-emerald-700"></p>
+                    <label class="flex items-center gap-1.5 text-[11px] font-bold text-slate-700 cursor-pointer pt-1">
+                        <input type="checkbox" id="apply_frame_to_outro_chk" class="rounded text-emerald-600 w-3.5 h-3.5">
+                        <span>تطبيق الفريم PNG فوق فيديو الـ Outro أيضاً (اتركه غير محدد إذا كان الـ Outro مصمماً بالكامل)</span>
+                    </label>
                 </div>
             </div>
 
-            <!-- Optional Background Audio -->
+            <!-- Optional Background Audio & Original Video Audio -->
             <div class="pt-2 border-t border-slate-100 space-y-2.5">
                 <label class="block text-[11px] font-bold text-slate-600">
                     <i class="fa-solid fa-music text-indigo-500 ml-1"></i> موسيقى أو صوت خلفي للفيديو (MP3 / WAV / M4A - اختياري):
@@ -516,6 +648,16 @@ include_once __DIR__ . '/includes/header.php';
                             <span>تلاشي في النهاية</span>
                         </label>
                     </div>
+                </div>
+                <div class="flex flex-wrap gap-4 pt-1">
+                    <label class="flex items-center gap-1.5 text-[11px] font-bold text-slate-700 cursor-pointer">
+                        <input type="checkbox" id="preserve_outro_audio_chk" checked class="rounded text-emerald-600 w-3.5 h-3.5">
+                        <span>الاحتفاظ بصوت فيديو الـ Outro الأصلي</span>
+                    </label>
+                    <label class="flex items-center gap-1.5 text-[11px] font-bold text-slate-700 cursor-pointer">
+                        <input type="checkbox" id="preserve_clip_audio_chk" checked class="rounded text-indigo-600 w-3.5 h-3.5">
+                        <span>دمج الصوت الأصلي للفيديوهات (عند السرعة العادية 1x)</span>
+                    </label>
                 </div>
             </div>
         </div>
@@ -638,15 +780,61 @@ include_once __DIR__ . '/includes/header.php';
     </div>
 </div>
 
+<!-- Modal: Upload Custom Video Outro -->
+<div id="upload-outro-modal" class="modal-container fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto">
+    <div class="modal-backdrop fixed inset-0" onclick="closeModal('upload-outro-modal')"></div>
+    <div class="relative bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 modal-animate-enter z-10 border border-slate-100">
+        <div class="flex items-center justify-between pb-3 border-b border-slate-100 mb-4">
+            <h3 class="font-black text-slate-900 text-base">رفع وحفظ فيديو Outro للشركة</h3>
+            <button type="button" onclick="closeModal('upload-outro-modal')" class="text-slate-400 hover:text-slate-600 text-lg">
+                <i class="fa-solid fa-xmark"></i>
+            </button>
+        </div>
+        <form method="POST" action="video_montage.php" enctype="multipart/form-data" class="space-y-4">
+            <?= getCSRFInput() ?>
+            <input type="hidden" name="action" value="upload_outro">
+            <input type="hidden" name="redirect_query" value="<?= htmlspecialchars($_SERVER['QUERY_STRING'] ?? '') ?>">
+
+            <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">اسم الـ Outro</label>
+                <input type="text" name="outro_name" required placeholder="مثال: خاتمة شعار الشركة الرسمية" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-xs font-bold">
+            </div>
+
+            <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">ملف فيديو الـ Outro (MP4 / MOV / WebM)</label>
+                <input type="file" name="outro_file" accept=".mp4,.mov,.webm,.m4v,video/*" required class="w-full text-xs text-slate-600 file:ml-2 file:py-2 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-emerald-50 file:text-emerald-700 border border-slate-300 rounded-xl p-2 bg-slate-50">
+            </div>
+
+            <div>
+                <label class="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                    <input type="checkbox" name="is_default" value="1" checked class="rounded text-emerald-600 w-4 h-4">
+                    <span>تعيين كـ Outro افتراضي تلقائي لكل المونتاجات</span>
+                </label>
+            </div>
+
+            <button type="submit" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 px-4 rounded-xl text-xs shadow-md transition">
+                حفظ ورفع فيديو الـ Outro
+            </button>
+        </form>
+    </div>
+</div>
+
 <script src="assets/js/mp4-muxer.min.js"></script>
 <script>
 const csrfToken = "<?= generateCSRFToken() ?>";
 const companyLogoUrl = "<?= htmlspecialchars($companyLogo) ?>";
+const companyBrandName = "<?= htmlspecialchars($companyName) ?>";
+const companyBrandColor = "<?= htmlspecialchars($companyColor) ?>";
 const preloadedProjectMedia = <?= json_encode($preloadedMedia, JSON_UNESCAPED_UNICODE) ?>;
 
-let montageClips = []; // { id, type: 'image'|'video', name, url, file, caption, duration, fitMode, trimStart, trimEnd, nativeDuration }
+let montageClips = []; // { id, type: 'image'|'video', name, url, file, caption, duration, fitMode, trimStart, trimEnd, nativeDuration, speed }
 let selectedFrameUrl = "<?= !empty($savedFrames) ? htmlspecialchars($savedFrames[0]['file_path']) : '' ?>";
 let selectedFrameImg = null;
+let selectedOutroMode = "<?= !empty($savedOutros) ? 'video' : 'none' ?>";
+let selectedOutroUrl = "<?= !empty($savedOutros) ? htmlspecialchars($savedOutros[0]['file_path']) : '' ?>";
+let quickOutroObjectUrl = '';
+let quickOutroName = '';
+let selectedOutroDuration = null;
 let logoImgObj = null;
 let renderedVideoBlob = null;
 let renderedVideoUrl = null;
@@ -698,6 +886,101 @@ function drawRoundedRectPath(ctx, x, y, width, height, radius) {
     ctx.closePath();
 }
 
+function getEffectiveOutro() {
+    if (quickOutroObjectUrl) {
+        return { enabled: true, url: quickOutroObjectUrl, name: quickOutroName || 'فيديو Outro مرفق' };
+    }
+    if (selectedOutroMode === 'video' && selectedOutroUrl) {
+        return { enabled: true, url: selectedOutroUrl, name: 'فيديو Outro المحفوظ' };
+    }
+    return { enabled: false, url: '', name: '' };
+}
+
+function probeOutroDuration(url) {
+    selectedOutroDuration = null;
+    if (!url) { updateTotalDurationBadge(); return; }
+    const v = document.createElement('video');
+    applySafeCrossOrigin(v, url);
+    v.preload = 'metadata';
+    v.onloadedmetadata = () => {
+        if (v.duration && isFinite(v.duration) && v.duration > 0) {
+            selectedOutroDuration = Math.round(v.duration * 10) / 10;
+            const stEl = document.getElementById('quick_outro_status');
+            if (quickOutroObjectUrl && stEl && !stEl.classList.contains('hidden')) {
+                stEl.innerText = `جاهز: ${quickOutroName} (${selectedOutroDuration} ثانية)`;
+            }
+            updateTotalDurationBadge();
+        }
+        v.removeAttribute('src');
+        v.load();
+    };
+    v.src = url;
+}
+
+function selectMontageOutro(mode, url, outroId) {
+    selectedOutroMode = mode;
+    selectedOutroUrl = url || '';
+    document.querySelectorAll('#outros_selector_grid > div, #outro_card_none').forEach(el => {
+        el.classList.remove('border-emerald-600', 'bg-emerald-50');
+        el.classList.add('border-slate-200');
+    });
+    const activeEl = (mode === 'none' || !outroId)
+        ? document.getElementById('outro_card_none')
+        : document.getElementById('outro_card_' + outroId);
+    if (activeEl) {
+        activeEl.classList.remove('border-slate-200');
+        activeEl.classList.add('border-emerald-600');
+        if (mode === 'none') activeEl.classList.add('bg-emerald-50');
+    }
+    probeOutroDuration(getEffectiveOutro().url);
+}
+
+function handleQuickOutroFile(input) {
+    if (quickOutroObjectUrl) {
+        try { URL.revokeObjectURL(quickOutroObjectUrl); } catch (_) {}
+        quickOutroObjectUrl = '';
+    }
+    const file = input && input.files && input.files[0];
+    const clearBtn = document.getElementById('btn_clear_quick_outro');
+    const stEl = document.getElementById('quick_outro_status');
+    if (!file) {
+        if (clearBtn) clearBtn.classList.add('hidden');
+        if (stEl) stEl.classList.add('hidden');
+        probeOutroDuration(getEffectiveOutro().url);
+        return;
+    }
+    quickOutroObjectUrl = URL.createObjectURL(file);
+    quickOutroName = file.name;
+    if (clearBtn) clearBtn.classList.remove('hidden');
+    if (stEl) {
+        stEl.innerText = `تم إرفاق فيديو Outro: ${file.name}`;
+        stEl.classList.remove('hidden');
+    }
+    probeOutroDuration(quickOutroObjectUrl);
+}
+
+function clearQuickOutroFile() {
+    const inp = document.getElementById('quick_outro_video_input');
+    if (inp) inp.value = '';
+    if (quickOutroObjectUrl) {
+        try { URL.revokeObjectURL(quickOutroObjectUrl); } catch (_) {}
+        quickOutroObjectUrl = '';
+    }
+    quickOutroName = '';
+    document.getElementById('btn_clear_quick_outro').classList.add('hidden');
+    document.getElementById('quick_outro_status').classList.add('hidden');
+    probeOutroDuration(getEffectiveOutro().url);
+}
+
+function getEffectiveClipSpeed(clip, globalSpeed) {
+    if (globalSpeed && globalSpeed !== 'clip') {
+        const g = parseFloat(globalSpeed);
+        if (!isNaN(g) && g > 0) return g;
+    }
+    const c = parseFloat(clip.speed);
+    return (!isNaN(c) && c > 0) ? c : 1.0;
+}
+
 function getExportSettings() {
     const ar = document.getElementById('montage_aspect_select').value;
     const quality = document.getElementById('export_quality_select').value;
@@ -713,6 +996,7 @@ function getExportSettings() {
         width = is1080 ? 1920 : 1280;
         height = is1080 ? 1080 : 720;
     }
+    const outroInfo = getEffectiveOutro();
     return {
         ar,
         quality,
@@ -724,13 +1008,17 @@ function getExportSettings() {
         transition: document.getElementById('transition_select').value || 'zoom_fade',
         colorFilter: document.getElementById('color_filter_select').value || 'none',
         defaultPhotoSec: parseFloat(document.getElementById('photo_duration_select').value) || 3,
+        globalVideoSpeed: document.getElementById('global_video_speed_select').value || 'clip',
         enableIntro: document.getElementById('enable_intro_chk').checked,
         introTitle: (document.getElementById('intro_title_input').value || '').trim(),
         enableWatermark: document.getElementById('enable_watermark_chk').checked,
-        enableOutro: document.getElementById('enable_outro_chk').checked,
-        outroTitle: document.getElementById('outro_title_input').value || '',
-        outroSubtitle: document.getElementById('outro_subtitle_input').value || '',
-        outroBgColor: document.getElementById('outro_bg_color').value || '#0f2942'
+        outroInfo,
+        applyFrameToOutro: document.getElementById('apply_frame_to_outro_chk').checked,
+        preserveOutroAudio: document.getElementById('preserve_outro_audio_chk').checked,
+        preserveClipAudio: document.getElementById('preserve_clip_audio_chk').checked,
+        outroTitle: companyBrandName,
+        outroSubtitle: '',
+        outroBgColor: companyBrandColor || '#0f2942'
     };
 }
 
@@ -753,6 +1041,10 @@ if (companyLogoUrl) {
 // Preload initial default frame
 if (selectedFrameUrl) {
     loadFrameImage(selectedFrameUrl);
+}
+// Probe initial default Outro video if any
+if (selectedOutroMode === 'video' && selectedOutroUrl) {
+    probeOutroDuration(selectedOutroUrl);
 }
 
 // Probe native video duration for trim UI
@@ -788,7 +1080,8 @@ if (Array.isArray(preloadedProjectMedia) && preloadedProjectMedia.length > 0) {
             fitMode: 'default',
             trimStart: 0,
             trimEnd: null,
-            nativeDuration: null
+            nativeDuration: null,
+            speed: 1
         };
         montageClips.push(clip);
         if (clip.type === 'video') probeVideoClipMetadata(clip);
@@ -853,7 +1146,8 @@ function handleMontageFiles(fileList) {
             fitMode: 'default',
             trimStart: 0,
             trimEnd: null,
-            nativeDuration: null
+            nativeDuration: null,
+            speed: 1
         };
         montageClips.push(clip);
         if (isVid) probeVideoClipMetadata(clip);
@@ -905,6 +1199,9 @@ function updateClipField(index, field, value) {
     } else if (field === 'fitMode') {
         clip.fitMode = value || 'default';
         if (index === 0) drawPreviewFrame();
+    } else if (field === 'speed') {
+        clip.speed = parseFloat(value) || 1;
+        updateTotalDurationBadge();
     } else if (field === 'trimStart') {
         clip.trimStart = Math.max(0, parseFloat(value) || 0);
         if (clip.trimEnd !== null && clip.trimStart >= clip.trimEnd) {
@@ -921,14 +1218,15 @@ function updateClipField(index, field, value) {
     }
 }
 
-function getClipEffectiveDuration(clip, defaultPhotoSec) {
+function getClipEffectiveDuration(clip, defaultPhotoSec, globalSpeed = 'clip') {
     if (clip.type === 'image') {
         return clip.duration || defaultPhotoSec;
     }
     const total = clip.nativeDuration || 8;
     const start = Math.max(0, clip.trimStart || 0);
     const end = (clip.trimEnd !== null && clip.trimEnd > start) ? clip.trimEnd : total;
-    return Math.max(0.5, end - start);
+    const speed = getEffectiveClipSpeed(clip, globalSpeed);
+    return Math.max(0.5, (end - start) / speed);
 }
 
 function updateTotalDurationBadge() {
@@ -938,8 +1236,8 @@ function updateTotalDurationBadge() {
     let totalSec = 0;
     if (montageClips.length > 0) {
         if (s.enableIntro) totalSec += 1.8;
-        montageClips.forEach(c => { totalSec += getClipEffectiveDuration(c, s.defaultPhotoSec); });
-        if (s.enableOutro) totalSec += 3.0;
+        montageClips.forEach(c => { totalSec += getClipEffectiveDuration(c, s.defaultPhotoSec, s.globalVideoSpeed); });
+        if (s.outroInfo && s.outroInfo.enabled) totalSec += (selectedOutroDuration || 4.0);
     }
     badge.innerText = 'المدة: ' + Math.round(totalSec) + ' ث';
 }
@@ -966,6 +1264,7 @@ function renderTimeline() {
             ? `<div class="w-11 h-11 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center shrink-0"><i class="fa-solid fa-film"></i></div>`
             : `<img src="${escapeHtml(clip.url)}" class="w-11 h-11 rounded-xl object-cover border border-slate-200 shrink-0">`;
 
+        const cSpeed = parseFloat(clip.speed) || 1;
         const durationMeta = clip.type === 'image'
             ? `<select onchange="updateClipField(${idx}, 'duration', this.value)" class="bg-white border border-slate-200 rounded-lg px-2 py-1 text-[10px] font-bold text-slate-700" title="مدة هذه الصورة">
                     <option value="" ${!clip.duration ? 'selected' : ''}>المدة الافتراضية</option>
@@ -978,11 +1277,18 @@ function renderTimeline() {
                </select>`
             : `<div class="flex items-center gap-1 text-[10px] font-bold text-slate-600 bg-white border border-slate-200 rounded-lg px-2 py-0.5">
                     <span>من</span>
-                    <input type="number" step="0.5" min="0" value="${clip.trimStart || 0}" onchange="updateClipField(${idx}, 'trimStart', this.value)" class="w-11 text-center border-b border-slate-300 focus:outline-none">
+                    <input type="number" step="0.5" min="0" value="${clip.trimStart || 0}" onchange="updateClipField(${idx}, 'trimStart', this.value)" class="w-10 text-center border-b border-slate-300 focus:outline-none">
                     <span>إلى</span>
-                    <input type="number" step="0.5" min="0.5" value="${clip.trimEnd !== null ? clip.trimEnd : ''}" placeholder="${clip.nativeDuration || 'الكل'}" onchange="updateClipField(${idx}, 'trimEnd', this.value)" class="w-12 text-center border-b border-slate-300 focus:outline-none">
+                    <input type="number" step="0.5" min="0.5" value="${clip.trimEnd !== null ? clip.trimEnd : ''}" placeholder="${clip.nativeDuration || 'الكل'}" onchange="updateClipField(${idx}, 'trimEnd', this.value)" class="w-11 text-center border-b border-slate-300 focus:outline-none">
                     <span>ث</span>
-               </div>`;
+               </div>
+               <select onchange="updateClipField(${idx}, 'speed', this.value)" class="bg-white border border-rose-200 rounded-lg px-1.5 py-0.5 text-[10px] font-bold text-rose-700" title="سرعة هذا الفيديو">
+                    <option value="0.5" ${cSpeed === 0.5 ? 'selected' : ''}>0.5x بطيء جداً</option>
+                    <option value="0.75" ${cSpeed === 0.75 ? 'selected' : ''}>0.75x بطيء</option>
+                    <option value="1" ${cSpeed === 1 ? 'selected' : ''}>1x عادي</option>
+                    <option value="1.5" ${cSpeed === 1.5 ? 'selected' : ''}>1.5x سريع</option>
+                    <option value="2" ${cSpeed === 2 ? 'selected' : ''}>2x سريع جداً</option>
+               </select>`;
 
         row.innerHTML = `
             <div class="flex items-center justify-between gap-2">
@@ -1331,8 +1637,8 @@ function drawPreviewFrame() {
         img.src = montageClips[0].url;
     } else if (isImageDrawable(selectedFrameImg)) {
         drawFrameOverlay(ctx, w, h);
-    } else if (s.enableOutro) {
-        drawOutroScene(ctx, w, h, 1, s);
+    } else if (s.enableIntro) {
+        drawIntroScene(ctx, w, h, 1, s);
     }
 }
 
@@ -1345,6 +1651,32 @@ function loadImagePromise(url, timeoutMs = 15000) {
         img.onload = () => { if (!done) { done = true; clearTimeout(timer); resolve(img); } };
         img.onerror = () => { if (!done) { done = true; clearTimeout(timer); resolve(null); } };
         img.src = url;
+    });
+}
+
+function seekVideoToTime(vid, targetTime) {
+    return new Promise((resolve) => {
+        const maxT = (vid.duration && isFinite(vid.duration) && vid.duration > 0.05) ? (vid.duration - 0.01) : targetTime;
+        const t = Math.max(0, Math.min(maxT, targetTime));
+        if (Math.abs((vid.currentTime || 0) - t) < 0.002) {
+            resolve();
+            return;
+        }
+        let done = false;
+        const finish = () => {
+            if (done) return;
+            done = true;
+            clearTimeout(guard);
+            vid.removeEventListener('seeked', finish);
+            resolve();
+        };
+        const guard = setTimeout(finish, 450);
+        vid.addEventListener('seeked', finish, { once: true });
+        try {
+            vid.currentTime = t;
+        } catch (_) {
+            finish();
+        }
     });
 }
 
@@ -1382,6 +1714,15 @@ function loadVideoForCapture(url, trimStart = 0, timeoutMs = 15000) {
         vid.src = url;
         vid.load();
     });
+}
+
+function renderOutroVideoFrameToCtx(ctx, vid, w, h, settings) {
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, w, h);
+    drawMediaWithFit(ctx, vid, w, h, settings.fitMode, 1.0, 'none');
+    if (settings.applyFrameToOutro) {
+        drawFrameOverlay(ctx, w, h);
+    }
 }
 
 // =========================================================
@@ -1446,6 +1787,34 @@ async function toggleLivePreview() {
         requestAnimationFrame(step);
     });
 
+    const playPreviewVideo = (url, startT, endT, speed, drawFn) => new Promise(async (resolve) => {
+        const vid = await loadVideoForCapture(url, startT);
+        if (!vid || token.cancelled) { resolve(); return; }
+        const total = (vid.duration && isFinite(vid.duration)) ? vid.duration : 10;
+        const sT = Math.max(0, startT || 0);
+        const eT = (endT !== null && endT > sT) ? Math.min(total, endT) : total;
+        const span = Math.max(0.5, eT - sT);
+        const outSpan = span / speed;
+        try { vid.playbackRate = speed; } catch (_) {}
+        await vid.play().catch(() => {});
+        const startWall = performance.now();
+        const stepV = () => {
+            if (token.cancelled || vid.ended || vid.currentTime >= eT || (performance.now() - startWall) > (outSpan + 4) * 1000) {
+                prevCtx.clearRect(0, 0, w, h);
+                prevCtx.drawImage(currCanvas, 0, 0, w, h);
+                hasPrev = true;
+                try { vid.pause(); vid.removeAttribute('src'); vid.load(); } catch (_) {}
+                resolve();
+                return;
+            }
+            const p = Math.min(1, Math.max(0, (vid.currentTime - sT) / span));
+            drawFn(currCtx, vid, p);
+            compositeWithTransition(outCtx, prevCanvas, currCanvas, hasPrev, w, h, settings.transition, Math.min(1, (performance.now() - startWall) / 500));
+            requestAnimationFrame(stepV);
+        };
+        requestAnimationFrame(stepV);
+    });
+
     try {
         if (settings.enableIntro && !token.cancelled) {
             await runTimedScene(1.8, (c, p) => drawIntroScene(c, w, h, p, settings));
@@ -1459,37 +1828,13 @@ async function toggleLivePreview() {
                     await runTimedScene(clip.duration || settings.defaultPhotoSec, (c, p) => renderClipSceneToCtx(c, img, w, h, clip, settings, p));
                 }
             } else {
-                const vid = await loadVideoForCapture(clip.url, clip.trimStart || 0);
-                if (vid && !token.cancelled) {
-                    const total = (vid.duration && isFinite(vid.duration)) ? vid.duration : 10;
-                    const startT = Math.max(0, clip.trimStart || 0);
-                    const endT = (clip.trimEnd !== null && clip.trimEnd > startT) ? Math.min(total, clip.trimEnd) : total;
-                    const span = Math.max(0.5, endT - startT);
-                    await vid.play().catch(() => {});
-                    await new Promise((resolve) => {
-                        const startWall = performance.now();
-                        const stepV = () => {
-                            if (token.cancelled || vid.ended || vid.currentTime >= endT || (performance.now() - startWall) > (span + 4) * 1000) {
-                                prevCtx.clearRect(0, 0, w, h);
-                                prevCtx.drawImage(currCanvas, 0, 0, w, h);
-                                hasPrev = true;
-                                try { vid.pause(); vid.removeAttribute('src'); vid.load(); } catch (_) {}
-                                resolve();
-                                return;
-                            }
-                            const p = Math.min(1, Math.max(0, (vid.currentTime - startT) / span));
-                            renderClipSceneToCtx(currCtx, vid, w, h, clip, settings, p);
-                            compositeWithTransition(outCtx, prevCanvas, currCanvas, hasPrev, w, h, settings.transition, Math.min(1, (performance.now() - startWall) / 500));
-                            requestAnimationFrame(stepV);
-                        };
-                        requestAnimationFrame(stepV);
-                    });
-                }
+                const speed = getEffectiveClipSpeed(clip, settings.globalVideoSpeed);
+                await playPreviewVideo(clip.url, clip.trimStart || 0, clip.trimEnd, speed, (c, vid, p) => renderClipSceneToCtx(c, vid, w, h, clip, settings, p));
             }
         }
 
-        if (settings.enableOutro && !token.cancelled) {
-            await runTimedScene(3.0, (c, p) => drawOutroScene(c, w, h, p, settings));
+        if (settings.outroInfo && settings.outroInfo.enabled && !token.cancelled) {
+            await playPreviewVideo(settings.outroInfo.url, 0, null, 1.0, (c, vid) => renderOutroVideoFrameToCtx(c, vid, w, h, settings));
         }
     } finally {
         isPreviewPlaying = false;
@@ -1540,38 +1885,104 @@ async function findSupportedH264Config(width, height, fps, bitrate) {
     return null;
 }
 
-async function decodeBackgroundAudio(file) {
+async function decodeAudioFromFileOrUrl(fileOrUrl) {
     const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     try {
-        const buf = await file.arrayBuffer();
+        let buf;
+        if (fileOrUrl instanceof Blob) {
+            buf = await fileOrUrl.arrayBuffer();
+        } else {
+            const resp = await fetch(fileOrUrl);
+            buf = await resp.arrayBuffer();
+        }
         return await audioCtx.decodeAudioData(buf);
+    } catch (e) {
+        return null;
     } finally {
         try { await audioCtx.close(); } catch (_) {}
     }
 }
 
-async function renderAudioTrackForMp4(decodedBuf, totalDurationSec, volumeRatio, fadeOut, muxer) {
+async function renderMixedAudioTrackForMp4({ totalDurationSec, bgAudioBuf, clipAudioSegments, outroAudioSegment, bgVolume, bgFadeOut, muxer }) {
     const sampleRate = 48000;
     const channels = 2;
     const totalSamples = Math.max(1024, Math.ceil(totalDurationSec * sampleRate));
 
-    const offlineCtx = new OfflineAudioContext(channels, totalSamples, sampleRate);
-    const src = offlineCtx.createBufferSource();
-    src.buffer = decodedBuf;
-    src.loop = true;
-
-    const gainNode = offlineCtx.createGain();
-    const vol = Math.max(0.01, Math.min(1.0, volumeRatio));
-    gainNode.gain.setValueAtTime(vol, 0);
-    if (fadeOut && totalDurationSec > 1.5) {
-        const fadeStart = Math.max(0, totalDurationSec - 1.3);
-        gainNode.gain.setValueAtTime(vol, fadeStart);
-        gainNode.gain.linearRampToValueAtTime(0.0001, totalDurationSec);
+    // Decode clip & outro audio buffers if needed
+    const decodedClips = [];
+    for (const seg of clipAudioSegments) {
+        const ab = await decodeAudioFromFileOrUrl(seg.url);
+        if (ab) decodedClips.push({ ...seg, buffer: ab });
+    }
+    let decodedOutroBuf = null;
+    if (outroAudioSegment && outroAudioSegment.url) {
+        decodedOutroBuf = await decodeAudioFromFileOrUrl(outroAudioSegment.url);
     }
 
-    src.connect(gainNode);
-    gainNode.connect(offlineCtx.destination);
-    src.start(0);
+    if (!bgAudioBuf && decodedClips.length === 0 && !decodedOutroBuf) {
+        return false;
+    }
+
+    const offlineCtx = new OfflineAudioContext(channels, totalSamples, sampleRate);
+
+    // 1. Background music layer (ducks smoothly when Outro audio plays)
+    if (bgAudioBuf) {
+        const bgSrc = offlineCtx.createBufferSource();
+        bgSrc.buffer = bgAudioBuf;
+        bgSrc.loop = true;
+
+        const bgGain = offlineCtx.createGain();
+        const baseVol = Math.max(0.01, Math.min(1.0, bgVolume));
+        bgGain.gain.setValueAtTime(baseVol, 0);
+
+        // Duck music during video clips that have original speech/audio
+        for (const dc of decodedClips) {
+            bgGain.gain.setValueAtTime(baseVol, Math.max(0, dc.startSec - 0.15));
+            bgGain.gain.linearRampToValueAtTime(baseVol * 0.28, dc.startSec + 0.15);
+            bgGain.gain.setValueAtTime(baseVol * 0.28, Math.max(dc.startSec + 0.15, dc.startSec + dc.durationSec - 0.15));
+            bgGain.gain.linearRampToValueAtTime(baseVol, dc.startSec + dc.durationSec + 0.15);
+        }
+
+        // Duck music cleanly when Outro video with audio begins
+        if (decodedOutroBuf && outroAudioSegment) {
+            const duckStart = Math.max(0, outroAudioSegment.startSec - 0.3);
+            bgGain.gain.setValueAtTime(baseVol, duckStart);
+            bgGain.gain.linearRampToValueAtTime(0.02, outroAudioSegment.startSec + 0.35);
+        } else if (bgFadeOut && totalDurationSec > 1.5) {
+            const fadeStart = Math.max(0, totalDurationSec - 1.3);
+            bgGain.gain.setValueAtTime(baseVol, fadeStart);
+            bgGain.gain.linearRampToValueAtTime(0.0001, totalDurationSec);
+        }
+
+        bgSrc.connect(bgGain);
+        bgGain.connect(offlineCtx.destination);
+        bgSrc.start(0);
+    }
+
+    // 2. Original video clips audio layer
+    for (const dc of decodedClips) {
+        const s = offlineCtx.createBufferSource();
+        s.buffer = dc.buffer;
+        const g = offlineCtx.createGain();
+        g.gain.setValueAtTime(1.0, 0);
+        s.connect(g);
+        g.connect(offlineCtx.destination);
+        const avail = Math.max(0, dc.buffer.duration - dc.trimStart);
+        if (avail > 0.05) {
+            s.start(dc.startSec, dc.trimStart, Math.min(dc.durationSec, avail));
+        }
+    }
+
+    // 3. Outro video original audio layer
+    if (decodedOutroBuf && outroAudioSegment) {
+        const os = offlineCtx.createBufferSource();
+        os.buffer = decodedOutroBuf;
+        const og = offlineCtx.createGain();
+        og.gain.setValueAtTime(1.0, 0);
+        os.connect(og);
+        og.connect(offlineCtx.destination);
+        os.start(outroAudioSegment.startSec, 0, Math.min(outroAudioSegment.durationSec, decodedOutroBuf.duration));
+    }
 
     const rendered = await offlineCtx.startRendering();
     const ch0 = rendered.getChannelData(0);
@@ -1618,6 +2029,7 @@ async function renderAudioTrackForMp4(decodedBuf, totalDurationSec, volumeRatio,
 
     await audioEncoder.flush();
     audioEncoder.close();
+    return true;
 }
 
 async function startMontageRender() {
@@ -1687,7 +2099,6 @@ async function startMontageRender() {
         vidEl.src = renderedVideoUrl;
         vidEl.load();
 
-        const isMp4 = (result.ext === 'mp4');
         const dlBtn = document.getElementById('btn_download_montage');
         dlBtn.href = renderedVideoUrl;
         dlBtn.download = 'montage_' + Date.now() + '.' + result.ext;
@@ -1726,13 +2137,13 @@ async function exportWithWebCodecsMP4(settings, h264Config, previewCanvas, setPr
     const h = settings.height;
     const fps = settings.fps;
     const frameDurUs = Math.round(1_000_000 / fps);
-    const transFrames = Math.round(0.5 * fps); // 0.5s cross-transition
+    const transFrames = Math.round(0.5 * fps);
 
-    // Check optional background audio
+    // Check AAC support & optional background audio
     const audioInput = document.getElementById('bg_audio_input');
-    let decodedAudioBuf = null;
+    let bgAudioBuf = null;
     let canEncodeAac = false;
-    if (audioInput && audioInput.files && audioInput.files[0] && typeof AudioEncoder !== 'undefined') {
+    if (typeof AudioEncoder !== 'undefined') {
         try {
             const aacSupport = await AudioEncoder.isConfigSupported({
                 codec: 'mp4a.40.2',
@@ -1740,20 +2151,26 @@ async function exportWithWebCodecsMP4(settings, h264Config, previewCanvas, setPr
                 numberOfChannels: 2,
                 bitrate: 128000
             });
-            if (aacSupport && aacSupport.supported) {
+            canEncodeAac = !!(aacSupport && aacSupport.supported);
+            if (canEncodeAac && audioInput && audioInput.files && audioInput.files[0]) {
                 setProgress(2, '<i class="fa-solid fa-spinner fa-spin ml-1"></i> تجهيز الصوت الخلفي...');
-                decodedAudioBuf = await decodeBackgroundAudio(audioInput.files[0]);
-                canEncodeAac = true;
+                bgAudioBuf = await decodeAudioFromFileOrUrl(audioInput.files[0]);
             }
         } catch (e) {
-            console.warn('Audio decode skipped:', e);
+            console.warn('Audio init skipped:', e);
         }
     }
+
+    const hasPotentialAudio = canEncodeAac && (
+        !!bgAudioBuf ||
+        (settings.outroInfo.enabled && settings.preserveOutroAudio) ||
+        (settings.preserveClipAudio && montageClips.some(c => c.type === 'video' && getEffectiveClipSpeed(c, settings.globalVideoSpeed) === 1))
+    );
 
     const muxer = new Mp4Muxer.Muxer({
         target: new Mp4Muxer.ArrayBufferTarget(),
         video: { codec: 'avc', width: w, height: h },
-        audio: canEncodeAac ? { codec: 'aac', numberOfChannels: 2, sampleRate: 48000 } : undefined,
+        audio: hasPotentialAudio ? { codec: 'aac', numberOfChannels: 2, sampleRate: 48000 } : undefined,
         fastStart: 'in-memory',
         firstTimestampBehavior: 'offset'
     });
@@ -1765,7 +2182,6 @@ async function exportWithWebCodecsMP4(settings, h264Config, previewCanvas, setPr
     });
     videoEncoder.configure(h264Config);
 
-    // Offscreen compositor buffers at full export resolution
     const outCanvas = document.createElement('canvas'); outCanvas.width = w; outCanvas.height = h;
     const outCtx = outCanvas.getContext('2d');
     const prevCanvas = document.createElement('canvas'); prevCanvas.width = w; prevCanvas.height = h;
@@ -1776,6 +2192,8 @@ async function exportWithWebCodecsMP4(settings, h264Config, previewCanvas, setPr
     let hasPrev = false;
 
     let frameIdx = 0;
+    const clipAudioSegments = [];
+    let outroAudioSegment = null;
 
     const encodeFrame = async (sourceCanvas) => {
         if (videoErr) throw videoErr;
@@ -1789,7 +2207,6 @@ async function exportWithWebCodecsMP4(settings, h264Config, previewCanvas, setPr
         } finally {
             vf.close();
         }
-        // Mirror frame cleanly to studio preview canvas
         previewCtx.drawImage(sourceCanvas, 0, 0, w, h);
         frameIdx++;
         if (frameIdx % 4 === 0) {
@@ -1803,7 +2220,37 @@ async function exportWithWebCodecsMP4(settings, h264Config, previewCanvas, setPr
         hasPrev = true;
     };
 
-    const totalSteps = (settings.enableIntro ? 1 : 0) + montageClips.length + (settings.enableOutro ? 1 : 0);
+    const encodeDeterministicVideo = async ({ url, startT, endT, speed, drawFrameFn, startPct, endPct, label }) => {
+        const vid = await loadVideoForCapture(url, startT);
+        if (!vid) return 0;
+        const nativeDur = (vid.duration && isFinite(vid.duration) && vid.duration > 0) ? vid.duration : 6;
+        const sT = Math.max(0, startT || 0);
+        const eT = (endT !== null && endT > sT) ? Math.min(nativeDur, endT) : nativeDur;
+        const spanSec = Math.max(0.5, eT - sT);
+        const outDurSec = spanSec / speed;
+        const totalOutFrames = Math.max(15, Math.round(outDurSec * fps));
+
+        try {
+            for (let f = 0; f < totalOutFrames; f++) {
+                const p = f / totalOutFrames;
+                const srcTime = Math.min(Math.max(0, eT - 0.015), sT + (f / fps) * speed);
+                await seekVideoToTime(vid, srcTime);
+                drawFrameFn(currCtx, vid, p);
+                compositeWithTransition(outCtx, prevCanvas, currCanvas, hasPrev, w, h, settings.transition, f / transFrames);
+                await encodeFrame(outCanvas);
+                if (f % 4 === 0) {
+                    setProgress(startPct + (endPct - startPct) * p, label);
+                }
+            }
+            savePrevSnapshot();
+            return outDurSec;
+        } finally {
+            try { vid.pause(); vid.removeAttribute('src'); vid.load(); } catch (_) {}
+        }
+    };
+
+    const hasOutroVideo = !!(settings.outroInfo && settings.outroInfo.enabled && settings.outroInfo.url);
+    const totalSteps = (settings.enableIntro ? 1 : 0) + montageClips.length + (hasOutroVideo ? 1 : 0);
     let stepCursor = 0;
 
     try {
@@ -1829,7 +2276,8 @@ async function exportWithWebCodecsMP4(settings, h264Config, previewCanvas, setPr
             const clip = montageClips[i];
             const startPct = (stepCursor / totalSteps) * 90;
             const endPct = ((stepCursor + 1) / totalSteps) * 90;
-            setProgress(startPct, `<i class="fa-solid fa-spinner fa-spin ml-1"></i> معالجة اللقطة ${i + 1} من ${montageClips.length} (${settings.quality})...`);
+            const label = `<i class="fa-solid fa-spinner fa-spin ml-1"></i> معالجة اللقطة ${i + 1} من ${montageClips.length} (${settings.quality})...`;
+            setProgress(startPct, label);
 
             if (clip.type === 'image') {
                 const img = await loadImagePromise(clip.url);
@@ -1846,53 +2294,53 @@ async function exportWithWebCodecsMP4(settings, h264Config, previewCanvas, setPr
                     savePrevSnapshot();
                 }
             } else {
-                const vid = await loadVideoForCapture(clip.url, clip.trimStart || 0);
-                if (vid) {
-                    const nativeDur = (vid.duration && isFinite(vid.duration) && vid.duration > 0) ? vid.duration : 10;
-                    const startT = Math.max(0, clip.trimStart || 0);
-                    const endT = (clip.trimEnd !== null && clip.trimEnd > startT) ? Math.min(nativeDur, clip.trimEnd) : nativeDur;
-                    const spanSec = Math.max(0.5, endT - startT);
-
-                    try {
-                        await vid.play();
-                        const expectedFrames = Math.max(15, Math.round(spanSec * fps));
-                        const frameIntervalMs = 1000 / fps;
-                        const playWallStart = performance.now();
-                        let captured = 0;
-
-                        while (captured < expectedFrames + 15) {
-                            if (vid.ended || vid.currentTime >= endT) break;
-                            if ((performance.now() - playWallStart) > (spanSec + 6) * 1000) break;
-
-                            const p = Math.min(1, Math.max(0, (vid.currentTime - startT) / spanSec));
-                            renderClipSceneToCtx(currCtx, vid, w, h, clip, settings, p);
-                            compositeWithTransition(outCtx, prevCanvas, currCanvas, hasPrev, w, h, settings.transition, captured / transFrames);
-                            await encodeFrame(outCanvas);
-                            captured++;
-
-                            if (captured % 5 === 0) setProgress(startPct + (endPct - startPct) * p);
-                            await new Promise(r => setTimeout(r, frameIntervalMs));
-                        }
-                        savePrevSnapshot();
-                    } finally {
-                        try { vid.pause(); vid.removeAttribute('src'); vid.load(); } catch (_) {}
-                    }
+                const speed = getEffectiveClipSpeed(clip, settings.globalVideoSpeed);
+                const clipStartSec = frameIdx / fps;
+                const sT = Math.max(0, clip.trimStart || 0);
+                const renderedSec = await encodeDeterministicVideo({
+                    url: clip.url,
+                    startT: sT,
+                    endT: clip.trimEnd,
+                    speed,
+                    drawFrameFn: (c, vid, p) => renderClipSceneToCtx(c, vid, w, h, clip, settings, p),
+                    startPct,
+                    endPct,
+                    label
+                });
+                if (renderedSec > 0 && settings.preserveClipAudio && speed === 1) {
+                    clipAudioSegments.push({
+                        url: clip.url,
+                        startSec: clipStartSec,
+                        trimStart: sT,
+                        durationSec: renderedSec
+                    });
                 }
             }
             stepCursor++;
         }
 
-        // 3. Optional Outro Scene
-        if (settings.enableOutro) {
+        // 3. Uploaded Custom Video Outro Scene
+        if (hasOutroVideo) {
             const startPct = (stepCursor / totalSteps) * 90;
-            setProgress(startPct, '<i class="fa-solid fa-spinner fa-spin ml-1"></i> إضافة خاتمة شعار الشركة (Outro)...');
-            const outroFrames = Math.round(3.0 * fps);
-            for (let f = 0; f < outroFrames; f++) {
-                const p = f / outroFrames;
-                drawOutroScene(currCtx, w, h, p, settings);
-                compositeWithTransition(outCtx, prevCanvas, currCanvas, hasPrev, w, h, settings.transition, f / transFrames);
-                await encodeFrame(outCanvas);
-                if (f % 6 === 0) setProgress(startPct + (93 - startPct) * p);
+            const outroLabel = `<i class="fa-solid fa-spinner fa-spin ml-1"></i> دمج فيديو الخاتمة (Outro)...`;
+            setProgress(startPct, outroLabel);
+            const outroStartSec = frameIdx / fps;
+            const outroDurSec = await encodeDeterministicVideo({
+                url: settings.outroInfo.url,
+                startT: 0,
+                endT: null,
+                speed: 1.0,
+                drawFrameFn: (c, vid) => renderOutroVideoFrameToCtx(c, vid, w, h, settings),
+                startPct,
+                endPct: 92,
+                label: outroLabel
+            });
+            if (outroDurSec > 0 && settings.preserveOutroAudio) {
+                outroAudioSegment = {
+                    url: settings.outroInfo.url,
+                    startSec: outroStartSec,
+                    durationSec: outroDurSec
+                };
             }
         }
 
@@ -1900,13 +2348,21 @@ async function exportWithWebCodecsMP4(settings, h264Config, previewCanvas, setPr
             throw new Error('لم يتمكن المتصفح من قراءة أي صورة أو فيديو لإنتاج الفيديو.');
         }
 
-        // 4. Encode AAC Audio Track matching exact video duration
-        if (canEncodeAac && decodedAudioBuf) {
-            setProgress(94, '<i class="fa-solid fa-spinner fa-spin ml-1"></i> دمج وضبط الصوت الخلفي (AAC)...');
+        // 4. Encode mixed AAC Audio Track matching exact video duration
+        if (hasPotentialAudio) {
+            setProgress(94, '<i class="fa-solid fa-spinner fa-spin ml-1"></i> دمج ومعالجة الصوت (AAC)...');
             const totalVideoSec = frameIdx / fps;
             const vol = (parseFloat(document.getElementById('audio_volume_range').value) || 80) / 100;
             const fadeOut = document.getElementById('audio_fadeout_chk').checked;
-            await renderAudioTrackForMp4(decodedAudioBuf, totalVideoSec, vol, fadeOut, muxer);
+            await renderMixedAudioTrackForMp4({
+                totalDurationSec: totalVideoSec,
+                bgAudioBuf,
+                clipAudioSegments,
+                outroAudioSegment,
+                bgVolume: vol,
+                bgFadeOut: fadeOut,
+                muxer
+            });
         }
 
         setProgress(97, '<i class="fa-solid fa-spinner fa-spin ml-1"></i> إتمام وحفظ ملف MP4 عالي الجودة...');
@@ -1958,7 +2414,7 @@ async function exportWithMediaRecorderFallback(settings, previewCanvas, setProgr
 
     recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
     recorder.onstop = () => { if (!stopDone) { stopDone = true; resStop(); } };
-    recorder.onerror = (ev) => { if (!stopDone) { stopDone = true; rejStop(new Error('خطأ في MediaRecorder')); } };
+    recorder.onerror = () => { if (!stopDone) { stopDone = true; rejStop(new Error('خطأ في MediaRecorder')); } };
 
     recorder.start(250);
 
@@ -1990,6 +2446,34 @@ async function exportWithMediaRecorderFallback(settings, previewCanvas, setProgr
         const tid = setInterval(tick, Math.round(1000 / fps));
     });
 
+    const playRealTimeVideo = async (url, startT, endT, speed, drawFn) => {
+        const vid = await loadVideoForCapture(url, startT);
+        if (!vid) return;
+        const nat = vid.duration || 10;
+        const sT = Math.max(0, startT || 0);
+        const eT = (endT !== null && endT > sT) ? Math.min(nat, endT) : nat;
+        const span = Math.max(0.5, eT - sT);
+        const outSpan = span / speed;
+        try { vid.playbackRate = speed; } catch (_) {}
+        await vid.play().catch(() => {});
+        await new Promise((resolve) => {
+            const st = performance.now();
+            const tid = setInterval(() => {
+                if (vid.ended || vid.currentTime >= eT || (performance.now() - st) > (outSpan + 5) * 1000) {
+                    clearInterval(tid);
+                    prevCtx.clearRect(0, 0, w, h); prevCtx.drawImage(currCanvas, 0, 0, w, h); hasPrev = true;
+                    try { vid.pause(); vid.removeAttribute('src'); vid.load(); } catch (_) {}
+                    resolve();
+                    return;
+                }
+                const p = Math.min(1, (vid.currentTime - sT) / span);
+                drawFn(currCtx, vid, p);
+                compositeWithTransition(ctx, prevCanvas, currCanvas, hasPrev, w, h, settings.transition, Math.min(1, (performance.now() - st) / 500));
+                requestFrame();
+            }, Math.round(1000 / fps));
+        });
+    };
+
     try {
         if (settings.enableIntro) {
             setProgress(5, '<i class="fa-solid fa-spinner fa-spin ml-1"></i> إنشاء المقدمة...');
@@ -2002,34 +2486,13 @@ async function exportWithMediaRecorderFallback(settings, previewCanvas, setProgr
                 const img = await loadImagePromise(clip.url);
                 if (img) await runRealTime(clip.duration || settings.defaultPhotoSec, (c, p) => renderClipSceneToCtx(c, img, w, h, clip, settings, p));
             } else {
-                const vid = await loadVideoForCapture(clip.url, clip.trimStart || 0);
-                if (vid) {
-                    const nat = vid.duration || 10;
-                    const sT = Math.max(0, clip.trimStart || 0);
-                    const eT = (clip.trimEnd !== null && clip.trimEnd > sT) ? Math.min(nat, clip.trimEnd) : nat;
-                    await vid.play().catch(() => {});
-                    await new Promise((resolve) => {
-                        const st = performance.now();
-                        const tid = setInterval(() => {
-                            if (vid.ended || vid.currentTime >= eT || (performance.now() - st) > ((eT - sT) + 5) * 1000) {
-                                clearInterval(tid);
-                                prevCtx.clearRect(0, 0, w, h); prevCtx.drawImage(currCanvas, 0, 0, w, h); hasPrev = true;
-                                try { vid.pause(); vid.removeAttribute('src'); vid.load(); } catch (_) {}
-                                resolve();
-                                return;
-                            }
-                            const p = Math.min(1, (vid.currentTime - sT) / Math.max(0.5, eT - sT));
-                            renderClipSceneToCtx(currCtx, vid, w, h, clip, settings, p);
-                            compositeWithTransition(ctx, prevCanvas, currCanvas, hasPrev, w, h, settings.transition, Math.min(1, (performance.now() - st) / 500));
-                            requestFrame();
-                        }, Math.round(1000 / fps));
-                    });
-                }
+                const speed = getEffectiveClipSpeed(clip, settings.globalVideoSpeed);
+                await playRealTimeVideo(clip.url, clip.trimStart || 0, clip.trimEnd, speed, (c, vid, p) => renderClipSceneToCtx(c, vid, w, h, clip, settings, p));
             }
         }
-        if (settings.enableOutro) {
-            setProgress(90, '<i class="fa-solid fa-spinner fa-spin ml-1"></i> إضافة خاتمة شعار الشركة...');
-            await runRealTime(3.0, (c, p) => drawOutroScene(c, w, h, p, settings));
+        if (settings.outroInfo && settings.outroInfo.enabled && settings.outroInfo.url) {
+            setProgress(90, '<i class="fa-solid fa-spinner fa-spin ml-1"></i> دمج فيديو الخاتمة (Outro)...');
+            await playRealTimeVideo(settings.outroInfo.url, 0, null, 1.0, (c, vid) => renderOutroVideoFrameToCtx(c, vid, w, h, settings));
         }
 
         await new Promise(r => setTimeout(r, 200));

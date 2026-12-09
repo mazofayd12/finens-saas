@@ -728,6 +728,20 @@ function ensureDatabaseTablesExist(): void {
         CREATE INDEX IF NOT EXISTS idx_mf_tenant ON montage_frames(tenant_id);
     ");
 
+    // 8. Video Montage Studio Custom Video Outros (Multi-Tenant Saved Outro Videos)
+    $db->exec("
+        CREATE TABLE IF NOT EXISTS montage_outros (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tenant_id INTEGER NOT NULL,
+            name VARCHAR(150) NOT NULL,
+            file_path VARCHAR(255) NOT NULL,
+            is_default INTEGER DEFAULT 0,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (tenant_id) REFERENCES companies(id) ON DELETE CASCADE
+        );
+        CREATE INDEX IF NOT EXISTS idx_mo_tenant ON montage_outros(tenant_id);
+    ");
+
     // Seed data if no users exist
     $checkUser = $db->query("SELECT COUNT(*) as cnt FROM users")->fetch();
     if ($checkUser && (int)$checkUser['cnt'] === 0) {
