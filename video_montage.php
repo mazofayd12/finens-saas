@@ -480,6 +480,12 @@ include_once __DIR__ . '/includes/header.php';
                 </div>
             </div>
 
+            <!-- Render Error Box -->
+            <div id="montage_error_box" class="hidden p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold flex items-start gap-2">
+                <i class="fa-solid fa-triangle-exclamation text-rose-600 mt-0.5 shrink-0"></i>
+                <span id="montage_error_text"></span>
+            </div>
+
             <!-- Start Render CTA -->
             <button type="button" id="btn_start_montage" onclick="startMontageRender()" class="w-full bg-gradient-to-r from-indigo-600 via-purple-600 to-rose-500 hover:opacity-95 text-white font-black py-3.5 px-6 rounded-2xl shadow-lg shadow-indigo-600/25 transition text-sm flex items-center justify-center gap-2">
                 <i class="fa-solid fa-wand-magic-sparkles"></i>
@@ -562,13 +568,46 @@ let selectedFrameUrl = "<?= !empty($savedFrames) ? htmlspecialchars($savedFrames
 let selectedFrameImg = null;
 let logoImgObj = null;
 let renderedVideoBlob = null;
+let renderedVideoUrl = null;
+let isRenderingMontage = false;
+
+function applySafeCrossOrigin(el, url) {
+    if (!url) return;
+    if (/^blob:|^data:/i.test(url)) return;
+    try {
+        const resolved = new URL(url, window.location.href);
+        if (resolved.origin !== window.location.origin) {
+            el.crossOrigin = 'anonymous';
+        }
+    } catch (_) {}
+}
+
+function isImageDrawable(img) {
+    return !!(img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0);
+}
+
+function drawRoundedRectPath(ctx, x, y, width, height, radius) {
+    const r = Math.min(radius, width / 2, height / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + width - r, y);
+    ctx.quadraticCurveTo(x + width, y, x + width, y + r);
+    ctx.lineTo(x + width, y + height - r);
+    ctx.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
+    ctx.lineTo(x + r, y + height);
+    ctx.quadraticCurveTo(x, y + height, x, y + height - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+}
 
 // Preload logo if exists
 if (companyLogoUrl) {
     logoImgObj = new Image();
-    logoImgObj.crossOrigin = 'anonymous';
-    logoImgObj.src = companyLogoUrl;
+    applySafeCrossOrigin(logoImgObj, companyLogoUrl);
     logoImgObj.onload = () => drawPreviewFrame();
+    logoImgObj.onerror = () => { logoImgObj = null; };
+    logoImgObj.src = companyLogoUrl;
 }
 
 // Preload initial default frame
@@ -596,9 +635,13 @@ function loadFrameImage(url) {
         return;
     }
     const img = new Image();
-    img.crossOrigin = 'anonymous';
+    applySafeCrossOrigin(img, url);
     img.onload = () => {
         selectedFrameImg = img;
+        drawPreviewFrame();
+    };
+    img.onerror = () => {
+        selectedFrameImg = null;
         drawPreviewFrame();
     };
     img.src = url;
@@ -709,19 +752,42 @@ function updateCanvasDimensions() {
 }
 
 function drawCoverMedia(ctx, media, w, h, zoom = 1.0, alpha = 1.0) {
-    const mw = media.videoWidth || media.naturalWidth || media.width;
-    const mh = media.videoHeight || media.naturalHeight || media.height;
-    if (!mw || !mh) return;
+    try {
+        const mw = media.videoWidth || media.naturalWidth || media.width;
+        const mh = media.videoHeight || media.naturalHeight || media.height;
+        if (!mw || !mh) return;
 
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    const scale = Math.max(w / mw, h / mh) * zoom;
-    const dw = mw * scale;
-    const dh = mh * scale;
-    const dx = (w - dw) / 2;
-    const dy = (h - dh) / 2;
-    ctx.drawImage(media, dx, dy, dw, dh);
-    ctx.restore();
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        const scale = Math.max(w / mw, h / mh) * zoom;
+        const dw = mw * scale;
+        const dh = mh * scale;
+        const dx = (w - dw) / 2;
+        const dy = (h - dh) / 2;
+        ctx.drawImage(media, dx, dy, dw, dh);
+        ctx.restore();
+    } catch (e) {
+        console.warn('drawCoverMedia skipped:', e);
+    }
+}
+
+function drawFrameOverlay(ctx, w, h) {
+    if (!isImageDrawable(selectedFrameImg)) return;
+    try {
+        ctx.drawImage(selectedFrameImg, 0, 0, w, h);
+    } catch (e) {
+        console.warn('Frame overlay skipped:', e);
+    }
+}
+
+function requestStreamFrame(stream) {
+    if (!stream) return;
+    try {
+        const vTrack = stream.getVideoTracks()[0];
+        if (vTrack && typeof vTrack.requestFrame === 'function') {
+            vTrack.requestFrame();
+        }
+    } catch (_) {}
 }
 
 function drawOutroScene(ctx, w, h, progress) {
@@ -735,7 +801,7 @@ function drawOutroScene(ctx, w, h, progress) {
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
 
-    const alpha = Math.min(1, progress * 2.5);
+    const alpha = Math.min(1, Math.max(0.05, progress * 2.5));
     const scale = 0.9 + Math.min(0.1, progress * 0.2);
 
     ctx.save();
@@ -743,21 +809,24 @@ function drawOutroScene(ctx, w, h, progress) {
     ctx.translate(w / 2, h / 2);
     ctx.scale(scale, scale);
 
-    // Draw Company Logo in centered white rounded badge
-    if (logoImgObj && logoImgObj.complete && logoImgObj.naturalWidth > 0) {
-        const boxSize = Math.min(w, h) * 0.28;
-        ctx.fillStyle = '#ffffff';
-        ctx.beginPath();
-        ctx.roundRect(-boxSize / 2, -boxSize - 20, boxSize, boxSize, 28);
-        ctx.fill();
+    // Draw Company Logo in centered white rounded badge (universal path helper)
+    if (isImageDrawable(logoImgObj)) {
+        try {
+            const boxSize = Math.min(w, h) * 0.28;
+            ctx.fillStyle = '#ffffff';
+            drawRoundedRectPath(ctx, -boxSize / 2, -boxSize - 20, boxSize, boxSize, 28);
+            ctx.fill();
 
-        const pad = boxSize * 0.14;
-        const lw = logoImgObj.naturalWidth;
-        const lh = logoImgObj.naturalHeight;
-        const lScale = Math.min((boxSize - pad * 2) / lw, (boxSize - pad * 2) / lh);
-        const dlw = lw * lScale;
-        const dlh = lh * lScale;
-        ctx.drawImage(logoImgObj, -dlw / 2, -boxSize - 20 + (boxSize - dlh) / 2, dlw, dlh);
+            const pad = boxSize * 0.14;
+            const lw = logoImgObj.naturalWidth;
+            const lh = logoImgObj.naturalHeight;
+            const lScale = Math.min((boxSize - pad * 2) / lw, (boxSize - pad * 2) / lh);
+            const dlw = lw * lScale;
+            const dlh = lh * lScale;
+            ctx.drawImage(logoImgObj, -dlw / 2, -boxSize - 20 + (boxSize - dlh) / 2, dlw, dlh);
+        } catch (e) {
+            console.warn('Outro logo draw skipped:', e);
+        }
     }
 
     // Company Title
@@ -778,6 +847,7 @@ function drawOutroScene(ctx, w, h, progress) {
 
 function drawPreviewFrame() {
     const canvas = document.getElementById('montage_canvas');
+    if (!canvas) return;
     const ctx = canvas.getContext('2d');
     const w = canvas.width;
     const h = canvas.height;
@@ -787,22 +857,83 @@ function drawPreviewFrame() {
 
     if (montageClips.length > 0 && montageClips[0].type === 'image') {
         const img = new Image();
-        img.crossOrigin = 'anonymous';
+        applySafeCrossOrigin(img, montageClips[0].url);
         img.onload = () => {
             drawCoverMedia(ctx, img, w, h);
-            if (selectedFrameImg) ctx.drawImage(selectedFrameImg, 0, 0, w, h);
+            drawFrameOverlay(ctx, w, h);
+        };
+        img.onerror = () => {
+            drawFrameOverlay(ctx, w, h);
         };
         img.src = montageClips[0].url;
     } else {
-        if (selectedFrameImg) {
-            ctx.drawImage(selectedFrameImg, 0, 0, w, h);
+        if (isImageDrawable(selectedFrameImg)) {
+            drawFrameOverlay(ctx, w, h);
         } else if (document.getElementById('enable_outro_chk').checked) {
             drawOutroScene(ctx, w, h, 1);
         }
     }
 }
 
+function chooseBestMimeType(hasAudio) {
+    if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+        return '';
+    }
+    const candidates = hasAudio
+        ? [
+            'video/webm;codecs=vp9,opus',
+            'video/webm;codecs=vp8,opus',
+            'video/webm',
+            'video/mp4'
+        ]
+        : [
+            'video/webm;codecs=vp9',
+            'video/webm;codecs=vp8',
+            'video/webm',
+            'video/mp4;codecs=avc1',
+            'video/mp4'
+        ];
+    return candidates.find(t => {
+        try { return MediaRecorder.isTypeSupported(t); } catch (_) { return false; }
+    }) || '';
+}
+
+function createSafeMediaRecorder(stream, hasAudio) {
+    const chosenMime = chooseBestMimeType(hasAudio);
+    if (chosenMime) {
+        try {
+            return {
+                recorder: new MediaRecorder(stream, { mimeType: chosenMime, videoBitsPerSecond: 3500000 }),
+                mimeType: chosenMime
+            };
+        } catch (_) {}
+        try {
+            return {
+                recorder: new MediaRecorder(stream, { mimeType: chosenMime }),
+                mimeType: chosenMime
+            };
+        } catch (_) {}
+    }
+    const fallbackRec = new MediaRecorder(stream);
+    return {
+        recorder: fallbackRec,
+        mimeType: fallbackRec.mimeType || 'video/webm'
+    };
+}
+
+function showMontageError(msg) {
+    const errBox = document.getElementById('montage_error_box');
+    const errText = document.getElementById('montage_error_text');
+    if (errBox && errText) {
+        errText.innerText = msg;
+        errBox.classList.remove('hidden');
+    } else {
+        alert(msg);
+    }
+}
+
 async function startMontageRender() {
+    if (isRenderingMontage) return;
     if (montageClips.length === 0) {
         alert('يرجى إضافة صورة أو فيديو واحد على الأقل للبدء بالمونتاج.');
         return;
@@ -812,16 +943,21 @@ async function startMontageRender() {
         return;
     }
 
+    isRenderingMontage = true;
     const btn = document.getElementById('btn_start_montage');
     const progWrap = document.getElementById('montage_render_progress_wrap');
     const progLabel = document.getElementById('montage_render_label');
     const progPct = document.getElementById('montage_render_pct');
     const progBar = document.getElementById('montage_render_bar');
     const statusBadge = document.getElementById('render_status_badge');
+    const errBox = document.getElementById('montage_error_box');
 
     btn.disabled = true;
     btn.classList.add('opacity-60', 'cursor-not-allowed');
+    if (errBox) errBox.classList.add('hidden');
     progWrap.classList.remove('hidden');
+    progPct.innerText = '0%';
+    progBar.style.width = '0%';
     document.getElementById('montage_output_box').classList.add('hidden');
     statusBadge.innerText = 'جاري الرندر...';
     statusBadge.className = 'text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-700';
@@ -832,75 +968,175 @@ async function startMontageRender() {
     const h = canvas.height;
     const fps = 30;
 
-    const stream = canvas.captureStream(fps);
-    // Optional background audio
-    const audioInput = document.getElementById('bg_audio_input');
+    // Paint initial clean frame before starting capture stream
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, w, h);
+
+    let stream = null;
     let audioCtx = null;
     let audioEl = null;
-    if (audioInput && audioInput.files && audioInput.files[0]) {
-        try {
-            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-            audioEl = new Audio(URL.createObjectURL(audioInput.files[0]));
-            audioEl.loop = true;
-            const srcNode = audioCtx.createMediaElementSource(audioEl);
-            const dest = audioCtx.createMediaStreamDestination();
-            srcNode.connect(dest);
-            srcNode.connect(audioCtx.destination);
-            dest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
-            await audioEl.play();
-        } catch (e) { console.warn('Audio mix skipped:', e); }
-    }
+    let audioUrlToRevoke = null;
+    let recorder = null;
 
-    const mimeTypes = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'];
-    const chosenMime = mimeTypes.find(t => MediaRecorder.isTypeSupported(t)) || 'video/webm';
-    const recorder = new MediaRecorder(stream, { mimeType: chosenMime, videoBitsPerSecond: 3500000 });
-    const chunks = [];
-    recorder.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+    const setProgress = (pct, labelHtml) => {
+        const clamped = Math.max(0, Math.min(99, Math.round(pct)));
+        progPct.innerText = clamped + '%';
+        progBar.style.width = clamped + '%';
+        if (labelHtml) progLabel.innerHTML = labelHtml;
+    };
 
-    const enableOutro = document.getElementById('enable_outro_chk').checked;
-    const photoSec = parseFloat(document.getElementById('photo_duration_select').value) || 3;
-    const transition = document.getElementById('transition_select').value;
-    const totalSteps = montageClips.length + (enableOutro ? 1 : 0);
-
-    recorder.start(250);
-
-    for (let i = 0; i < montageClips.length; i++) {
-        const clip = montageClips[i];
-        const basePct = Math.round((i / totalSteps) * 100);
-        progLabel.innerHTML = `<i class="fa-solid fa-spinner fa-spin ml-1"></i> معالجة اللقطة ${i + 1} من ${totalSteps}...`;
-        progPct.innerText = basePct + '%';
-        progBar.style.width = basePct + '%';
-
-        if (clip.type === 'image') {
-            await renderImageClip(ctx, w, h, clip.url, photoSec, transition, fps);
-        } else {
-            await renderVideoClip(ctx, w, h, clip.url);
+    try {
+        stream = canvas.captureStream(fps);
+        if (!stream || stream.getVideoTracks().length === 0) {
+            throw new Error('تعذر تفعيل التقاط الإطارات من مساحة الرسم (Canvas).');
         }
-    }
 
-    if (enableOutro) {
-        const basePct = Math.round((montageClips.length / totalSteps) * 100);
-        progLabel.innerHTML = `<i class="fa-solid fa-spinner fa-spin ml-1"></i> إضافة خاتمة شعار الشركة (Outro)...`;
-        progPct.innerText = basePct + '%';
-        progBar.style.width = basePct + '%';
-        await renderOutroClip(ctx, w, h, 3, fps);
-    }
+        // Optional background audio
+        let hasAudioTrack = false;
+        const audioInput = document.getElementById('bg_audio_input');
+        if (audioInput && audioInput.files && audioInput.files[0]) {
+            try {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                if (audioCtx.state === 'suspended') {
+                    await audioCtx.resume();
+                }
+                audioUrlToRevoke = URL.createObjectURL(audioInput.files[0]);
+                audioEl = new Audio(audioUrlToRevoke);
+                audioEl.loop = true;
+                const srcNode = audioCtx.createMediaElementSource(audioEl);
+                const dest = audioCtx.createMediaStreamDestination();
+                srcNode.connect(dest);
+                srcNode.connect(audioCtx.destination);
+                const aTracks = dest.stream.getAudioTracks();
+                if (aTracks.length > 0) {
+                    aTracks.forEach(t => stream.addTrack(t));
+                    hasAudioTrack = true;
+                }
+                await audioEl.play();
+            } catch (e) {
+                console.warn('Audio mix skipped:', e);
+            }
+        }
 
-    if (audioEl) { audioEl.pause(); }
-    if (audioCtx) { audioCtx.close().catch(() => {}); }
+        const recSetup = createSafeMediaRecorder(stream, hasAudioTrack);
+        recorder = recSetup.recorder;
+        const chosenMime = recSetup.mimeType || 'video/webm';
+        const chunks = [];
 
-    recorder.onstop = () => {
-        renderedVideoBlob = new Blob(chunks, { type: chosenMime.split(';')[0] });
-        const outUrl = URL.createObjectURL(renderedVideoBlob);
+        let stopResolved = false;
+        let resolveStopFn = null;
+        let rejectStopFn = null;
+        const stopPromise = new Promise((resolve, reject) => {
+            resolveStopFn = resolve;
+            rejectStopFn = reject;
+        });
+
+        recorder.ondataavailable = (e) => {
+            if (e.data && e.data.size > 0) {
+                chunks.push(e.data);
+            }
+        };
+
+        recorder.onstop = () => {
+            if (!stopResolved) {
+                stopResolved = true;
+                resolveStopFn();
+            }
+        };
+
+        recorder.onerror = (ev) => {
+            const errMsg = (ev && ev.error && ev.error.message) ? ev.error.message : 'حدث خطأ أثناء تسجيل الفيديو في المتصفح.';
+            if (!stopResolved) {
+                stopResolved = true;
+                rejectStopFn(new Error(errMsg));
+            }
+        };
+
+        const enableOutro = document.getElementById('enable_outro_chk').checked;
+        const photoSec = parseFloat(document.getElementById('photo_duration_select').value) || 3;
+        const transition = document.getElementById('transition_select').value;
+        const totalSteps = montageClips.length + (enableOutro ? 1 : 0);
+
+        recorder.start(250);
+        requestStreamFrame(stream);
+
+        for (let i = 0; i < montageClips.length; i++) {
+            const clip = montageClips[i];
+            const stepStartPct = (i / totalSteps) * 95;
+            const stepEndPct = ((i + 1) / totalSteps) * 95;
+            const stepLabel = `<i class="fa-solid fa-spinner fa-spin ml-1"></i> معالجة اللقطة ${i + 1} من ${montageClips.length}...`;
+            setProgress(stepStartPct, stepLabel);
+
+            const onStepProgress = (p) => {
+                setProgress(stepStartPct + (stepEndPct - stepStartPct) * p);
+            };
+
+            if (clip.type === 'image') {
+                await renderImageClip(ctx, w, h, clip.url, photoSec, transition, fps, stream, onStepProgress);
+            } else {
+                await renderVideoClip(ctx, w, h, clip.url, fps, stream, onStepProgress);
+            }
+        }
+
+        if (enableOutro) {
+            const outroStartPct = (montageClips.length / totalSteps) * 95;
+            const outroEndPct = 96;
+            setProgress(outroStartPct, `<i class="fa-solid fa-spinner fa-spin ml-1"></i> إضافة خاتمة شعار الشركة (Outro)...`);
+            await renderOutroClip(ctx, w, h, 3, fps, stream, (p) => {
+                setProgress(outroStartPct + (outroEndPct - outroStartPct) * p);
+            });
+            // Hold final outro frame cleanly so encoder captures it completely
+            drawOutroScene(ctx, w, h, 1);
+            requestStreamFrame(stream);
+        }
+
+        setProgress(98, `<i class="fa-solid fa-spinner fa-spin ml-1"></i> جاري تجميع وحفظ الفيديو النهائي...`);
+        await new Promise(r => setTimeout(r, 220));
+
+        if (recorder.state === 'recording') {
+            try { recorder.requestData(); } catch (_) {}
+            recorder.stop();
+        } else if (recorder.state === 'inactive' && !stopResolved) {
+            stopResolved = true;
+            resolveStopFn();
+        }
+
+        // Wait for MediaRecorder.onstop with a 12s watchdog timeout
+        await Promise.race([
+            stopPromise,
+            new Promise((_, reject) => setTimeout(() => {
+                reject(new Error('انتهت مهلة معالجة ملف الفيديو. جرب تقليل عدد اللقطات أو استخدم متصفح Chrome/Edge الحديث.'));
+            }, 12000))
+        ]);
+
+        // Stop audio only AFTER MediaRecorder has finished stopping
+        if (audioEl) { try { audioEl.pause(); } catch (_) {} }
+        if (audioCtx) { try { await audioCtx.close(); } catch (_) {} }
+
+        const blobType = (chunks[0] && chunks[0].type) ? chunks[0].type.split(';')[0] : chosenMime.split(';')[0];
+        renderedVideoBlob = new Blob(chunks, { type: blobType || 'video/webm' });
+
+        if (!renderedVideoBlob || renderedVideoBlob.size === 0) {
+            throw new Error('انتهى الرندر ولكن المتصفح لم يُنتج بيانات فيديو صالحة (0 بايت). تأكد أن تبويب المتصفح نشط وحاول مرة أخرى.');
+        }
+
+        if (renderedVideoUrl) {
+            try { URL.revokeObjectURL(renderedVideoUrl); } catch (_) {}
+        }
+        renderedVideoUrl = URL.createObjectURL(renderedVideoBlob);
+
         const vidEl = document.getElementById('montage_output_video');
-        vidEl.src = outUrl;
+        vidEl.src = renderedVideoUrl;
+        vidEl.load();
 
+        const isMp4 = (renderedVideoBlob.type || chosenMime).includes('mp4');
         const dlBtn = document.getElementById('btn_download_montage');
-        dlBtn.href = outUrl;
-        dlBtn.download = 'montage_' + Date.now() + (chosenMime.includes('mp4') ? '.mp4' : '.webm');
+        dlBtn.href = renderedVideoUrl;
+        dlBtn.download = 'montage_' + Date.now() + (isMp4 ? '.mp4' : '.webm');
 
         document.getElementById('output_video_size').innerText = (renderedVideoBlob.size / (1024 * 1024)).toFixed(2) + ' MB';
-        document.getElementById('montage_output_box').classList.remove('hidden');
+        const outputBox = document.getElementById('montage_output_box');
+        outputBox.classList.remove('hidden');
 
         progPct.innerText = '100%';
         progBar.style.width = '100%';
@@ -908,87 +1144,203 @@ async function startMontageRender() {
         statusBadge.innerText = 'اكتمل الإخراج';
         statusBadge.className = 'text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700';
 
+        setTimeout(() => {
+            outputBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }, 100);
+    } catch (err) {
+        console.error('Montage render error:', err);
+        if (recorder && recorder.state === 'recording') {
+            try { recorder.stop(); } catch (_) {}
+        }
+        if (audioEl) { try { audioEl.pause(); } catch (_) {} }
+        if (audioCtx) { try { audioCtx.close().catch(() => {}); } catch (_) {} }
+
+        progWrap.classList.add('hidden');
+        statusBadge.innerText = 'تعذر الإخراج';
+        statusBadge.className = 'text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-rose-100 text-rose-700';
+        showMontageError((err && err.message) ? err.message : 'حدث خطأ غير متوقع أثناء إخراج الفيديو. يرجى المحاولة مرة أخرى.');
+    } finally {
+        if (stream) {
+            try { stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+        }
+        if (audioUrlToRevoke) {
+            try { URL.revokeObjectURL(audioUrlToRevoke); } catch (_) {}
+        }
         btn.disabled = false;
         btn.classList.remove('opacity-60', 'cursor-not-allowed');
-    };
-
-    recorder.stop();
+        isRenderingMontage = false;
+    }
 }
 
-function renderImageClip(ctx, w, h, url, durationSec, transition, fps) {
+function renderImageClip(ctx, w, h, url, durationSec, transition, fps, stream, onProgress) {
     return new Promise((resolve) => {
         const img = new Image();
-        img.crossOrigin = 'anonymous';
+        applySafeCrossOrigin(img, url);
+
+        let settled = false;
+        let timerId = null;
+        const finish = () => {
+            if (settled) return;
+            settled = true;
+            if (timerId) clearInterval(timerId);
+            resolve();
+        };
+
+        const loadTimeout = setTimeout(finish, 15000);
+
         img.onload = () => {
-            const totalFrames = Math.round(durationSec * fps);
-            let frame = 0;
-            const interval = setInterval(() => {
-                const progress = frame / totalFrames;
+            clearTimeout(loadTimeout);
+            const durationMs = Math.max(500, durationSec * 1000);
+            const startTime = performance.now();
+
+            const drawTick = () => {
+                const elapsed = performance.now() - startTime;
+                const progress = Math.min(1, elapsed / durationMs);
+
                 ctx.fillStyle = '#000000';
                 ctx.fillRect(0, 0, w, h);
 
                 const zoom = transition === 'zoom' ? (1.0 + progress * 0.08) : 1.0;
                 const alpha = transition === 'fade' ? Math.min(1, progress * 4) : 1.0;
                 drawCoverMedia(ctx, img, w, h, zoom, alpha);
+                drawFrameOverlay(ctx, w, h);
+                requestStreamFrame(stream);
 
-                if (selectedFrameImg) {
-                    ctx.drawImage(selectedFrameImg, 0, 0, w, h);
-                }
+                if (onProgress) onProgress(progress);
 
-                frame++;
-                if (frame >= totalFrames) {
-                    clearInterval(interval);
-                    resolve();
+                if (elapsed >= durationMs) {
+                    finish();
                 }
-            }, 1000 / fps);
+            };
+
+            drawTick();
+            timerId = setInterval(drawTick, Math.round(1000 / fps));
         };
-        img.onerror = () => resolve();
+
+        img.onerror = () => {
+            clearTimeout(loadTimeout);
+            finish();
+        };
         img.src = url;
     });
 }
 
-function renderVideoClip(ctx, w, h, url) {
+function renderVideoClip(ctx, w, h, url, fps, stream, onProgress) {
     return new Promise((resolve) => {
         const vid = document.createElement('video');
-        vid.crossOrigin = 'anonymous';
+        applySafeCrossOrigin(vid, url);
         vid.muted = true;
         vid.playsInline = true;
-        vid.src = url;
+        vid.preload = 'auto';
 
-        vid.onloadeddata = () => {
-            vid.play().catch(() => resolve());
-            function step() {
-                if (vid.ended || vid.paused) {
-                    resolve();
+        let settled = false;
+        let timerId = null;
+        let loadGuard = null;
+        let maxRunGuard = null;
+
+        const finish = () => {
+            if (settled) return;
+            settled = true;
+            if (timerId) clearInterval(timerId);
+            if (loadGuard) clearTimeout(loadGuard);
+            if (maxRunGuard) clearTimeout(maxRunGuard);
+            vid.onended = null;
+            vid.onerror = null;
+            vid.oncanplay = null;
+            vid.onloadeddata = null;
+            try {
+                vid.pause();
+                vid.removeAttribute('src');
+                vid.load();
+            } catch (_) {}
+            resolve();
+        };
+
+        loadGuard = setTimeout(finish, 15000);
+
+        const startPlayback = async () => {
+            if (settled) return;
+            clearTimeout(loadGuard);
+            vid.oncanplay = null;
+            vid.onloadeddata = null;
+
+            try {
+                await vid.play();
+            } catch (e) {
+                console.warn('Video clip play failed, skipping clip:', e);
+                finish();
+                return;
+            }
+
+            const totalDurSec = (vid.duration && isFinite(vid.duration) && vid.duration > 0) ? vid.duration : 15;
+            maxRunGuard = setTimeout(finish, Math.round((totalDurSec + 5) * 1000));
+
+            const drawTick = () => {
+                if (settled) return;
+                if (vid.ended) {
+                    if (onProgress) onProgress(1);
+                    finish();
                     return;
                 }
                 ctx.fillStyle = '#000000';
                 ctx.fillRect(0, 0, w, h);
                 drawCoverMedia(ctx, vid, w, h);
-                if (selectedFrameImg) {
-                    ctx.drawImage(selectedFrameImg, 0, 0, w, h);
+                drawFrameOverlay(ctx, w, h);
+                requestStreamFrame(stream);
+
+                if (onProgress && totalDurSec > 0) {
+                    onProgress(Math.min(1, (vid.currentTime || 0) / totalDurSec));
                 }
-                requestAnimationFrame(step);
-            }
-            requestAnimationFrame(step);
+            };
+
+            drawTick();
+            timerId = setInterval(drawTick, Math.round(1000 / fps));
         };
-        vid.onended = () => resolve();
-        vid.onerror = () => resolve();
+
+        vid.oncanplay = startPlayback;
+        vid.onloadeddata = startPlayback;
+        vid.onended = () => {
+            if (onProgress) onProgress(1);
+            finish();
+        };
+        vid.onerror = () => finish();
+        vid.src = url;
+        vid.load();
     });
 }
 
-function renderOutroClip(ctx, w, h, durationSec, fps) {
+function renderOutroClip(ctx, w, h, durationSec, fps, stream, onProgress) {
     return new Promise((resolve) => {
-        const totalFrames = Math.round(durationSec * fps);
-        let frame = 0;
-        const interval = setInterval(() => {
-            drawOutroScene(ctx, w, h, frame / totalFrames);
-            frame++;
-            if (frame >= totalFrames) {
-                clearInterval(interval);
-                resolve();
+        const durationMs = Math.max(500, durationSec * 1000);
+        const startTime = performance.now();
+        let settled = false;
+        let timerId = null;
+
+        const finish = () => {
+            if (settled) return;
+            settled = true;
+            if (timerId) clearInterval(timerId);
+            resolve();
+        };
+
+        const drawTick = () => {
+            try {
+                const elapsed = performance.now() - startTime;
+                const progress = Math.min(1, elapsed / durationMs);
+                drawOutroScene(ctx, w, h, progress);
+                requestStreamFrame(stream);
+                if (onProgress) onProgress(progress);
+                if (elapsed >= durationMs) {
+                    finish();
+                }
+            } catch (e) {
+                console.error('Outro draw error:', e);
+                finish();
             }
-        }, 1000 / fps);
+        };
+
+        drawTick();
+        timerId = setInterval(drawTick, Math.round(1000 / fps));
     });
 }
 
