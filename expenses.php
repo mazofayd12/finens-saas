@@ -84,6 +84,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 setFlash('error', $e->getMessage());
             }
         }
+    } elseif ($action === 'delete_expense') {
+        if (!canDeleteExpenses()) {
+            setFlash('error', 'ليس لديك صلاحية حذف المصروفات.');
+            header('Location: expenses.php');
+            exit;
+        }
+        $expId = (int)($_POST['expense_id'] ?? 0);
+        try {
+            $del = deleteCompanyExpense($activeCompanyId, $expId);
+            $msg = "تم حذف المصروف ({$del['title']}) بمبلغ " . formatMoney($del['amount'], $del['currency'] ?: $currency);
+            $msg .= !empty($del['refunded']) ? ' وإعادة المبلغ إلى الخزنة بنجاح.' : ' بنجاح.';
+            setFlash('success', $msg);
+        } catch (Exception $e) {
+            setFlash('error', $e->getMessage());
+        }
+        header('Location: expenses.php');
+        exit;
     }
 }
 
@@ -291,9 +308,21 @@ require_once __DIR__ . '/includes/header.php';
                                     <?= htmlspecialchars($exp['user_name'] ?? 'مستخدم') ?>
                                 </td>
                                 <td class="p-3.5 whitespace-nowrap text-center no-print">
-                                    <button onclick='printVoucher(<?= json_encode($exp) ?>, "<?= htmlspecialchars($currentUser['company_name'] ?? 'الشركة') ?>", "<?= !empty($exp['currency']) ? $exp['currency'] : $currency ?>")' class="bg-slate-100 hover:bg-slate-200 text-slate-700 px-2 py-1 rounded-lg text-[11px] font-bold transition">
-                                        <i class="fa-solid fa-receipt ml-1"></i> طباعة سند
-                                    </button>
+                                    <div class="inline-flex items-center gap-1.5">
+                                        <button onclick='printVoucher(<?= json_encode($exp) ?>, "<?= htmlspecialchars($currentUser['company_name'] ?? 'الشركة') ?>", "<?= !empty($exp['currency']) ? $exp['currency'] : $currency ?>")' class="bg-slate-100 hover:bg-slate-200 text-slate-700 px-2 py-1 rounded-lg text-[11px] font-bold transition">
+                                            <i class="fa-solid fa-receipt ml-1"></i> طباعة سند
+                                        </button>
+                                        <?php if (canDeleteExpenses()): ?>
+                                            <form action="expenses.php" method="POST" class="inline" onsubmit="return confirm('هل أنت متأكد من حذف هذا المصروف؟ سيتم إرجاع المبلغ للخزنة تلقائياً.');">
+                                                <?= getCSRFInput() ?>
+                                                <input type="hidden" name="action" value="delete_expense">
+                                                <input type="hidden" name="expense_id" value="<?= $exp['id'] ?>">
+                                                <button type="submit" class="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition" title="حذف المصروف">
+                                                    <i class="fa-solid fa-trash"></i>
+                                                </button>
+                                            </form>
+                                        <?php endif; ?>
+                                    </div>
                                 </td>
                             </tr>
                         <?php endforeach; ?>
@@ -358,10 +387,22 @@ require_once __DIR__ . '/includes/header.php';
                             <i class="fa-regular fa-user ml-1 text-slate-400"></i>
                             <span class="truncate"><?= htmlspecialchars($exp['user_name'] ?? 'المسؤول') ?></span>
                         </div>
-                        <button onclick='printVoucher(<?= json_encode($exp) ?>, "<?= htmlspecialchars($currentUser['company_name'] ?? 'الشركة') ?>", "<?= !empty($exp['currency']) ? $exp['currency'] : $currency ?>")' class="inline-flex items-center bg-slate-100 hover:bg-rose-50 hover:text-rose-600 text-slate-700 px-3 py-1.5 rounded-xl text-xs font-bold transition border border-slate-200 shrink-0">
-                            <i class="fa-solid fa-receipt ml-1.5 text-rose-500"></i>
-                            <span>طباعة سند</span>
-                        </button>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                            <button onclick='printVoucher(<?= json_encode($exp) ?>, "<?= htmlspecialchars($currentUser['company_name'] ?? 'الشركة') ?>", "<?= !empty($exp['currency']) ? $exp['currency'] : $currency ?>")' class="inline-flex items-center bg-slate-100 hover:bg-rose-50 hover:text-rose-600 text-slate-700 px-3 py-1.5 rounded-xl text-xs font-bold transition border border-slate-200">
+                                <i class="fa-solid fa-receipt ml-1.5 text-rose-500"></i>
+                                <span>طباعة سند</span>
+                            </button>
+                            <?php if (canDeleteExpenses()): ?>
+                                <form action="expenses.php" method="POST" class="inline" onsubmit="return confirm('هل أنت متأكد من حذف هذا المصروف وإرجاع المبلغ للخزنة؟');">
+                                    <?= getCSRFInput() ?>
+                                    <input type="hidden" name="action" value="delete_expense">
+                                    <input type="hidden" name="expense_id" value="<?= $exp['id'] ?>">
+                                    <button type="submit" class="bg-rose-50 hover:bg-rose-100 text-rose-600 p-2 rounded-xl border border-rose-200 transition" title="حذف المصروف">
+                                        <i class="fa-solid fa-trash"></i>
+                                    </button>
+                                </form>
+                            <?php endif; ?>
+                        </div>
                     </div>
                 </div>
             <?php endforeach; ?>

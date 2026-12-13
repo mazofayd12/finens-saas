@@ -115,6 +115,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             header('Location: clients.php');
             exit;
         }
+    } elseif ($action === 'delete_client') {
+        if (!canDeleteClients()) {
+            setFlash('error', 'ليس لديك صلاحية حذف العملاء.');
+            header('Location: clients.php');
+            exit;
+        }
+        $delClientId = (int)($_POST['client_id'] ?? 0);
+        try {
+            $deleted = deleteClientAccount($activeCompanyId, $delClientId);
+            setFlash('success', "تم حذف العميل ({$deleted['name']}) وجميع مشاريعه وحركاته بنجاح.");
+        } catch (Exception $e) {
+            setFlash('error', $e->getMessage());
+        }
+        header('Location: clients.php');
+        exit;
     }
 }
 
@@ -388,9 +403,21 @@ require_once __DIR__ . '/includes/header.php';
                                     </div>
                                 </div>
                             </div>
-                            <button type="button" onclick='openEditClientModal(<?= json_encode($c, JSON_UNESCAPED_UNICODE) ?>)' class="p-1.5 text-slate-400 hover:text-indigo-600 rounded-lg hover:bg-slate-100" title="تعديل بيانات العميل">
-                                <i class="fa-solid fa-pen-to-square"></i>
-                            </button>
+                            <div class="flex items-center gap-1">
+                                <button type="button" onclick='openEditClientModal(<?= json_encode($c, JSON_UNESCAPED_UNICODE) ?>)' class="p-1.5 text-slate-400 hover:text-indigo-600 rounded-lg hover:bg-slate-100" title="تعديل بيانات العميل">
+                                    <i class="fa-solid fa-pen-to-square"></i>
+                                </button>
+                                <?php if (canDeleteClients()): ?>
+                                    <form action="clients.php" method="POST" class="inline" onsubmit="return confirm('هل أنت متأكد من حذف العميل (<?= htmlspecialchars(addslashes($c['name'])) ?>) وجميع مشاريعه وحركاته نهائياً؟');">
+                                        <?= getCSRFInput() ?>
+                                        <input type="hidden" name="action" value="delete_client">
+                                        <input type="hidden" name="client_id" value="<?= $clid ?>">
+                                        <button type="submit" class="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition" title="حذف العميل">
+                                            <i class="fa-solid fa-trash"></i>
+                                        </button>
+                                    </form>
+                                <?php endif; ?>
+                            </div>
                         </div>
 
                         <!-- Client Safe Balances -->

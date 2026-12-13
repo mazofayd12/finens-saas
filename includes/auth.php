@@ -54,6 +54,29 @@ function isLoggedIn(): bool {
     return false;
 }
 
+/**
+ * Ensures granular permission columns exist on users table.
+ */
+function ensureUserPermissionsColumns(): void {
+    static $ensured = false;
+    if ($ensured) return;
+    $ensured = true;
+    try {
+        $db = getDBConnection();
+        $uCols = $db->query("PRAGMA table_info(users)")->fetchAll(PDO::FETCH_COLUMN, 1);
+        if (!empty($uCols)) {
+            if (!in_array('can_delete_clients', $uCols)) {
+                $db->exec("ALTER TABLE users ADD COLUMN can_delete_clients INTEGER DEFAULT 0;");
+                $db->exec("UPDATE users SET can_delete_clients = 1 WHERE role IN ('super_admin', 'company_admin');");
+            }
+            if (!in_array('can_delete_expenses', $uCols)) {
+                $db->exec("ALTER TABLE users ADD COLUMN can_delete_expenses INTEGER DEFAULT 0;");
+                $db->exec("UPDATE users SET can_delete_expenses = 1 WHERE role IN ('super_admin', 'company_admin');");
+            }
+        }
+    } catch (Exception $e) {}
+}
+
 function getCurrentUser(bool $fresh = false): ?array {
     if (!isLoggedIn()) {
         return null;
@@ -64,6 +87,7 @@ function getCurrentUser(bool $fresh = false): ?array {
         return $currentUser;
     }
 
+    ensureUserPermissionsColumns();
     $db = getDBConnection();
     $stmt = $db->prepare("
         SELECT u.*, c.name as company_name, c.code as company_code, c.currency,
@@ -120,6 +144,20 @@ function isCompanyAdmin(): bool {
 function isDataEntry(): bool {
     $u = getCurrentUser();
     return $u && $u['role'] === 'data_entry';
+}
+
+function canDeleteClients(?array $user = null): bool {
+    $u = $user ?? getCurrentUser();
+    if (!$u) return false;
+    if ($u['role'] === 'super_admin') return true;
+    return (int)($u['can_delete_clients'] ?? 0) === 1;
+}
+
+function canDeleteExpenses(?array $user = null): bool {
+    $u = $user ?? getCurrentUser();
+    if (!$u) return false;
+    if ($u['role'] === 'super_admin') return true;
+    return (int)($u['can_delete_expenses'] ?? 0) === 1;
 }
 
 function requireLogin(): void {

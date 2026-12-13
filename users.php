@@ -36,6 +36,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $password = trim($_POST['password'] ?? '');
         $phone = trim($_POST['phone'] ?? '');
         $role = trim($_POST['role'] ?? 'data_entry');
+        $canDeleteClients = ($role === 'super_admin' || isset($_POST['can_delete_clients'])) ? 1 : 0;
+        $canDeleteExpenses = ($role === 'super_admin' || isset($_POST['can_delete_expenses'])) ? 1 : 0;
         
         $assignedCompanyId = isSuperAdmin() ? (!empty($_POST['company_id']) ? (int)$_POST['company_id'] : null) : (int)$currentUser['company_id'];
 
@@ -54,8 +56,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 setFlash('error', 'اسم المستخدم هذا مسجل بالفعل لمستخدم آخر.');
             } else {
                 $ins = $db->prepare("
-                    INSERT INTO users (company_id, name, username, password, role, phone, is_active, created_at)
-                    VALUES (:cid, :name, :u, :p, :role, :phone, 1, :now)
+                    INSERT INTO users (company_id, name, username, password, role, phone, can_delete_clients, can_delete_expenses, is_active, created_at)
+                    VALUES (:cid, :name, :u, :p, :role, :phone, :cdc, :cde, 1, :now)
                 ");
                 $ins->execute([
                     ':cid' => $assignedCompanyId,
@@ -64,6 +66,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ':p' => password_hash($password, PASSWORD_DEFAULT),
                     ':role' => $role,
                     ':phone' => $phone,
+                    ':cdc' => $canDeleteClients,
+                    ':cde' => $canDeleteExpenses,
                     ':now' => date('Y-m-d H:i:s')
                 ]);
                 setFlash('success', "تم إضافة المستخدم {$name} بنجاح!");
@@ -77,6 +81,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $username = trim($_POST['username'] ?? '');
         $phone = trim($_POST['phone'] ?? '');
         $role = trim($_POST['role'] ?? 'data_entry');
+        $canDeleteClients = ($role === 'super_admin' || isset($_POST['can_delete_clients'])) ? 1 : 0;
+        $canDeleteExpenses = ($role === 'super_admin' || isset($_POST['can_delete_expenses'])) ? 1 : 0;
         $isActive = isset($_POST['is_active']) ? 1 : 0;
         $newPassword = trim($_POST['password'] ?? '');
 
@@ -110,7 +116,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!empty($newPassword)) {
                 $upd = $db->prepare("
                     UPDATE users 
-                    SET name = :name, username = :username, phone = :phone, role = :role, is_active = :act, password = :pass
+                    SET name = :name, username = :username, phone = :phone, role = :role, can_delete_clients = :cdc, can_delete_expenses = :cde, is_active = :act, password = :pass
                     WHERE id = :id
                 ");
                 $upd->execute([
@@ -118,6 +124,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ':username' => $username,
                     ':phone' => $phone,
                     ':role' => $role,
+                    ':cdc' => $canDeleteClients,
+                    ':cde' => $canDeleteExpenses,
                     ':act' => $isActive,
                     ':pass' => password_hash($newPassword, PASSWORD_DEFAULT),
                     ':id' => $userId
@@ -125,7 +133,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             } else {
                 $upd = $db->prepare("
                     UPDATE users 
-                    SET name = :name, username = :username, phone = :phone, role = :role, is_active = :act
+                    SET name = :name, username = :username, phone = :phone, role = :role, can_delete_clients = :cdc, can_delete_expenses = :cde, is_active = :act
                     WHERE id = :id
                 ");
                 $upd->execute([
@@ -133,6 +141,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     ':username' => $username,
                     ':phone' => $phone,
                     ':role' => $role,
+                    ':cdc' => $canDeleteClients,
+                    ':cde' => $canDeleteExpenses,
                     ':act' => $isActive,
                     ':id' => $userId
                 ]);
@@ -259,6 +269,14 @@ require_once __DIR__ . '/includes/header.php';
                                             <i class="fa-solid fa-pen-to-square ml-1 text-slate-500"></i> مدخل بيانات
                                         </span>
                                     <?php endif; ?>
+                                    <div class="flex flex-wrap gap-1 mt-1">
+                                        <?php if ($u['role'] === 'super_admin' || (int)($u['can_delete_clients'] ?? 0) === 1): ?>
+                                            <span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-50 text-rose-700 border border-rose-200">حذف عملاء</span>
+                                        <?php endif; ?>
+                                        <?php if ($u['role'] === 'super_admin' || (int)($u['can_delete_expenses'] ?? 0) === 1): ?>
+                                            <span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-amber-50 text-amber-800 border border-amber-200">حذف مصروفات</span>
+                                        <?php endif; ?>
+                                    </div>
                                 </td>
                                 <td class="p-4 whitespace-nowrap text-slate-500 font-mono">
                                     <?= htmlspecialchars($u['phone'] ?: '-') ?>
@@ -330,7 +348,7 @@ require_once __DIR__ . '/includes/header.php';
             <div class="grid grid-cols-2 gap-3">
                 <div>
                     <label class="block text-xs font-bold text-slate-700 mb-1">الصلاحية <span class="text-red-500">*</span></label>
-                    <select name="role" required class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs focus:bg-white focus:ring-2 focus:ring-brand-500 focus:outline-none">
+                    <select name="role" id="add_role" onchange="toggleAddRolePerms(this.value)" required class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs focus:bg-white focus:ring-2 focus:ring-brand-500 focus:outline-none">
                         <option value="data_entry">مدخل بيانات (تسجيل فقط)</option>
                         <option value="company_admin">مدير الشركة (إشراف كامل)</option>
                         <?php if (isSuperAdmin()): ?>
@@ -341,6 +359,20 @@ require_once __DIR__ . '/includes/header.php';
                 <div>
                     <label class="block text-xs font-bold text-slate-700 mb-1">رقم الهاتف</label>
                     <input type="text" name="phone" placeholder="010xxxxxxxx" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs focus:bg-white focus:ring-2 focus:ring-brand-500 focus:outline-none">
+                </div>
+            </div>
+
+            <div class="p-3 bg-rose-50/70 rounded-2xl border border-rose-200/80 space-y-2">
+                <span class="block text-[11px] font-black text-rose-900">صلاحيات الحذف (Permissions):</span>
+                <div class="flex flex-wrap gap-4">
+                    <label class="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                        <input type="checkbox" id="add_can_delete_clients" name="can_delete_clients" value="1" class="rounded text-rose-600 focus:ring-rose-500 w-4 h-4">
+                        <span>حذف عميل وحساباته</span>
+                    </label>
+                    <label class="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                        <input type="checkbox" id="add_can_delete_expenses" name="can_delete_expenses" value="1" class="rounded text-rose-600 focus:ring-rose-500 w-4 h-4">
+                        <span>حذف المصروفات المسجلة</span>
+                    </label>
                 </div>
             </div>
 
@@ -405,6 +437,20 @@ require_once __DIR__ . '/includes/header.php';
                 <span class="text-[10px] text-slate-400 mt-0.5 block">اكتب كلمة مرور جديدة هنا إذا أردت تغييرها للمستخدم، أو اترك الحقل فارغاً للإبقاء على كلمته الحالية</span>
             </div>
 
+            <div class="p-3 bg-rose-50/70 rounded-2xl border border-rose-200/80 space-y-2">
+                <span class="block text-[11px] font-black text-rose-900">صلاحيات الحذف (Permissions):</span>
+                <div class="flex flex-wrap gap-4">
+                    <label class="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                        <input type="checkbox" id="edit_can_delete_clients" name="can_delete_clients" value="1" class="rounded text-rose-600 focus:ring-rose-500 w-4 h-4">
+                        <span>حذف عميل وحساباته</span>
+                    </label>
+                    <label class="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                        <input type="checkbox" id="edit_can_delete_expenses" name="can_delete_expenses" value="1" class="rounded text-rose-600 focus:ring-rose-500 w-4 h-4">
+                        <span>حذف المصروفات المسجلة</span>
+                    </label>
+                </div>
+            </div>
+
             <div class="flex items-center space-x-2 space-x-reverse">
                 <input type="checkbox" id="edit_is_active" name="is_active" value="1" class="rounded text-emerald-600 focus:ring-emerald-500 w-4 h-4">
                 <label for="edit_is_active" class="text-xs font-bold text-slate-700 cursor-pointer">الحساب نشط ومفعل</label>
@@ -423,12 +469,20 @@ require_once __DIR__ . '/includes/header.php';
 </div>
 
 <script>
+function toggleAddRolePerms(role) {
+    const isAdmin = (role === 'company_admin' || role === 'super_admin');
+    document.getElementById('add_can_delete_clients').checked = isAdmin;
+    document.getElementById('add_can_delete_expenses').checked = isAdmin;
+}
+
 function editUser(u) {
     document.getElementById('edit_user_id').value = u.id;
     document.getElementById('edit_name').value = u.name;
     document.getElementById('edit_username').value = u.username;
     document.getElementById('edit_phone').value = u.phone || '';
     document.getElementById('edit_role').value = u.role;
+    document.getElementById('edit_can_delete_clients').checked = (u.role === 'super_admin' || parseInt(u.can_delete_clients || 0) === 1);
+    document.getElementById('edit_can_delete_expenses').checked = (u.role === 'super_admin' || parseInt(u.can_delete_expenses || 0) === 1);
     document.getElementById('edit_is_active').checked = parseInt(u.is_active) === 1;
     openModal('edit-user-modal');
 }

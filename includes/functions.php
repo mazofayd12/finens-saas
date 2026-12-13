@@ -1102,3 +1102,153 @@ function createReceiptForClientDeposit(
         'receipt_number' => $receiptNumber
     ];
 }
+
+/**
+ * Safely deletes an uploaded attachment inside APP_PATH/assets/uploads/.
+ */
+function safeRemoveUploadFile(?string $relativePath): void {
+    if (empty($relativePath)) return;
+    $baseUploads = realpath(APP_PATH . '/assets/uploads');
+    $target = realpath(APP_PATH . '/' . ltrim($relativePath, '/'));
+    if ($baseUploads && $target && str_starts_with($target, $baseUploads . DIRECTORY_SEPARATOR) && is_file($target)) {
+        @unlink($target);
+    }
+}
+
+/**
+ * Deletes a client and all associated projects, safe balances, receipts, and transactions.
+ * Company main safes remain strictly untouched.
+ */
+function deleteClientAccount(int $companyId, int $clientId): array {
+    ensureClientModuleTables();
+    $db = getDBConnection();
+
+    $cStmt = $db->prepare("SELECT * FROM clients WHERE id = :id AND company_id = :cid LIMIT 1");
+    $cStmt->execute([':id' => $clientId, ':cid' => $companyId]);
+    $client = $cStmt->fetch(PDO::FETCH_ASSOC);
+    if (!$client) {
+        throw new Exception('العميل المطلوب حذفه غير موجود أو لا يتبع هذه الشركة.');
+    }
+
+    $attStmt = $db->prepare("SELECT attachment_path FROM client_transactions WHERE client_id = :clid AND company_id = :cid AND attachment_path IS NOT NULL");
+    $attStmt->execute([':clid' => $clientId, ':cid' => $companyId]);
+    $attachments = $attStmt->fetchAll(PDO::FETCH_COLUMN);
+
+    $db->beginTransaction();
+    try {
+        $db->prepare("DELETE FROM receipts WHERE client_id = :clid AND company_id = :cid")
+            ->execute([':clid' => $clientId, ':cid' => $companyId]);
+        $db->prepare("DELETE FROM client_transactions WHERE client_id = :clid AND company_id = :cid")
+            ->execute([':clid' => $clientId, ':cid' => $companyId]);
+        $db->prepare("DELETE FROM client_projects WHERE client_id = :clid AND company_id = :cid")
+            ->execute([':clid' => $clientId, ':cid' => $companyId]);
+        $db->prepare("DELETE FROM client_safe_balances WHERE client_id = :clid AND company_id = :cid")
+            ->execute([':clid' => $clientId, ':cid' => $companyId]);
+        $db->prepare("DELETE FROM clients WHERE id = :clid AND company_id = :cid")
+            ->execute([':clid' => $clientId, ':cid' => $companyId]);
+        $db->commit();
+    } catch (Exception $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $e;
+    }
+
+    foreach ($attachments as $att) {
+        safeRemoveUploadFile($att);
+    }
+    return $client;
+}
+
+/**
+ * Deletes a single client transaction (expense or deposit), cleans up receipt/file, and resyncs client safe.
+ */
+function deleteClientTransaction(int $companyId, int $clientId, int $txId): array {
+    ensureClientModuleTables();
+    $db = getDBConnection();
+
+    $txStmt = $db->prepare("SELECT * FROM client_transactions WHERE id = :tid AND client_id = :clid AND company_id = :cid LIMIT 1");
+    $txStmt->execute([':tid' => $txId, ':clid' => $clientId, ':cid' => $companyId]);
+    $tx = $txStmt->fetch(PDO::FETCH_ASSOC);
+    if (!$tx) {
+        throw new Exception('الحركة المطلوب حذفها غير موجودة.');
+    }
+
+    $db->beginTransaction();
+    try {
+        $db->prepare("DELETE FROM client_transactions WHERE id = :tid AND client_id = :clid AND company_id = :cid")
+            ->execute([':tid' => $txId, ':clid' => $clientId, ':cid' => $companyId]);
+
+        if (!empty($tx['receipt_id'])) {
+            $db->prepare("DELETE FROM receipts WHERE id = :rid AND company_id = :cid AND client_id = :clid")
+                ->execute([':rid' => (int)$tx['receipt_id'], ':cid' => $companyId, ':clid' => $clientId]);
+        }
+        syncClientSafeBalances($clientId);
+        $db->commit();
+    } catch (Exception $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $e;
+    }
+
+    safeRemoveUploadFile($tx['attachment_path'] ?? null);
+    return $tx;
+}
+
+/**
+ * Deletes a company expense and atomically refunds its deducted safe amount for that exact currency.
+ */
+function deleteCompanyExpense(int $companyId, int $expenseId): array {
+    ensureSafeBalancesTable();
+    $db = getDBConnection();
+
+    $stmt = $db->prepare("SELECT * FROM expenses WHERE id = :id AND company_id = :cid LIMIT 1");
+    $stmt->execute([':id' => $expenseId, ':cid' => $companyId]);
+    $exp = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$exp) {
+        throw new Exception('المصروف المطلوب حذفه غير موجود.');
+    }
+
+    $compStmt = $db->prepare("SELECT currency FROM companies WHERE id = :cid LIMIT 1");
+    $compStmt->execute([':cid' => $companyId]);
+    $companyCurrency = $compStmt->fetchColumn() ?: 'ج.م';
+
+    $db->beginTransaction();
+    try {
+        $refunded = false;
+        if (!empty($exp['safe_transaction_id']) && !empty($exp['safe_id'])) {
+            $safeId = (int)$exp['safe_id'];
+            $curr = trim($exp['currency'] ?: $companyCurrency);
+            $amt = (float)$exp['amount'];
+            $now = date('Y-m-d H:i:s');
+
+            $balCheck = $db->prepare("SELECT id FROM safe_balances WHERE safe_id = :sid AND currency = :curr LIMIT 1");
+            $balCheck->execute([':sid' => $safeId, ':curr' => $curr]);
+            if ($balCheck->fetchColumn()) {
+                $db->prepare("UPDATE safe_balances SET balance = balance + :amt, updated_at = :now WHERE safe_id = :sid AND currency = :curr")
+                    ->execute([':amt' => $amt, ':now' => $now, ':sid' => $safeId, ':curr' => $curr]);
+            } else {
+                $db->prepare("INSERT INTO safe_balances (company_id, safe_id, currency, balance, updated_at) VALUES (:cid, :sid, :curr, :amt, :now)")
+                    ->execute([':cid' => $companyId, ':sid' => $safeId, ':curr' => $curr, ':amt' => $amt, ':now' => $now]);
+            }
+
+            if ($curr === $companyCurrency) {
+                $db->prepare("UPDATE safes SET balance = balance + :amt WHERE id = :sid AND company_id = :cid")
+                    ->execute([':amt' => $amt, ':sid' => $safeId, ':cid' => $companyId]);
+            }
+
+            $db->prepare("DELETE FROM safe_transactions WHERE id = :txid AND company_id = :cid")
+                ->execute([':txid' => (int)$exp['safe_transaction_id'], ':cid' => $companyId]);
+            $refunded = true;
+        }
+
+        $db->prepare("DELETE FROM expenses WHERE id = :id AND company_id = :cid")
+            ->execute([':id' => $expenseId, ':cid' => $companyId]);
+
+        $db->commit();
+    } catch (Exception $e) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $e;
+    }
+
+    safeRemoveUploadFile($exp['invoice_attachment'] ?? null);
+    $exp['refunded'] = $refunded;
+    return $exp;
+}

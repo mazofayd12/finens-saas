@@ -33,11 +33,28 @@ function ensureDatabaseTablesExist(): void {
             password VARCHAR(255) NOT NULL,
             role VARCHAR(50) NOT NULL, -- 'super_admin', 'company_admin', 'data_entry'
             phone VARCHAR(50) NULL,
+            can_delete_clients INTEGER DEFAULT 0,
+            can_delete_expenses INTEGER DEFAULT 0,
             is_active INTEGER DEFAULT 1,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
         )
     ");
+
+    // Auto-migrate: delete permission flags on users
+    try {
+        $uCols = $db->query("PRAGMA table_info(users)")->fetchAll(PDO::FETCH_COLUMN, 1);
+        if (!empty($uCols)) {
+            if (!in_array('can_delete_clients', $uCols)) {
+                $db->exec("ALTER TABLE users ADD COLUMN can_delete_clients INTEGER DEFAULT 0;");
+                $db->exec("UPDATE users SET can_delete_clients = 1 WHERE role IN ('super_admin', 'company_admin');");
+            }
+            if (!in_array('can_delete_expenses', $uCols)) {
+                $db->exec("ALTER TABLE users ADD COLUMN can_delete_expenses INTEGER DEFAULT 0;");
+                $db->exec("UPDATE users SET can_delete_expenses = 1 WHERE role IN ('super_admin', 'company_admin');");
+            }
+        }
+    } catch (Exception $e) {}
 
     // Safes / Treasuries table
     $db->exec("

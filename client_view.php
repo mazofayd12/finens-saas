@@ -406,18 +406,41 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 
-    // 7. Delete Transaction (Admin only, resyncs client safe balances)
-    elseif ($action === 'delete_transaction' && isCompanyAdmin()) {
+    // 7. Delete Transaction (requires canDeleteExpenses permission, resyncs client safe balances)
+    elseif ($action === 'delete_transaction') {
+        if (!canDeleteExpenses()) {
+            setFlash('error', 'ليس لديك صلاحية حذف المصروفات والحركات.');
+            header("Location: client_view.php?id={$clientId}");
+            exit;
+        }
         $txId = (int)($_POST['tx_id'] ?? 0);
-        $db->prepare("DELETE FROM client_transactions WHERE id = :tid AND client_id = :clid AND company_id = :cid")->execute([
-            ':tid' => $txId,
-            ':clid' => $clientId,
-            ':cid' => $activeCompanyId
-        ]);
-        syncClientSafeBalances($clientId);
-        setFlash('success', 'تم حذف الحركة وإعادة احتساب رصيد خزنة العميل بدقة.');
+        try {
+            deleteClientTransaction($activeCompanyId, $clientId, $txId);
+            setFlash('success', 'تم حذف الحركة وإعادة احتساب رصيد خزنة العميل بدقة.');
+        } catch (Exception $e) {
+            setFlash('error', $e->getMessage());
+        }
         header("Location: client_view.php?id={$clientId}");
         exit;
+    }
+
+    // 7b. Delete Client Account (requires canDeleteClients permission)
+    elseif ($action === 'delete_client') {
+        if (!canDeleteClients()) {
+            setFlash('error', 'ليس لديك صلاحية حذف العملاء.');
+            header("Location: client_view.php?id={$clientId}");
+            exit;
+        }
+        try {
+            $deleted = deleteClientAccount($activeCompanyId, $clientId);
+            setFlash('success', "تم حذف العميل ({$deleted['name']}) وجميع حساباته ومشاريعه بنجاح.");
+            header('Location: clients.php');
+            exit;
+        } catch (Exception $e) {
+            setFlash('error', $e->getMessage());
+            header("Location: client_view.php?id={$clientId}");
+            exit;
+        }
     }
 
     // 8. Regenerate Share Token
@@ -576,6 +599,16 @@ require_once __DIR__ . '/includes/header.php';
                     <i class="fa-solid fa-ship ml-1.5"></i>
                     إضافة شغل / حاوية
                 </button>
+                <?php if (canDeleteClients()): ?>
+                    <form action="client_view.php?id=<?= $clientId ?>" method="POST" class="inline" onsubmit="return confirm('هل أنت متأكد من حذف العميل (<?= htmlspecialchars(addslashes($client['name'])) ?>) وجميع مشاريعه وحركاته نهائياً؟');">
+                        <?= getCSRFInput() ?>
+                        <input type="hidden" name="action" value="delete_client">
+                        <button type="submit" class="inline-flex items-center bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white border border-rose-200 font-bold px-3.5 py-2.5 rounded-xl transition text-xs sm:text-sm" title="حذف هذا العميل نهائياً">
+                            <i class="fa-solid fa-trash-can ml-1.5"></i>
+                            حذف العميل
+                        </button>
+                    </form>
+                <?php endif; ?>
             </div>
         </div>
 
@@ -963,7 +996,7 @@ require_once __DIR__ . '/includes/header.php';
                                 <?php endif; ?>
                             <?php endif; ?>
 
-                            <?php if (isCompanyAdmin()): ?>
+                            <?php if (canDeleteExpenses()): ?>
                                 <form action="client_view.php?id=<?= $clientId ?>" method="POST" class="inline mr-auto" onsubmit="return confirm('هل أنت متأكد من حذف هذه الحركة المالية؟ سيتم إعادة احتساب رصيد خزنة العميل.');">
                                     <?= getCSRFInput() ?>
                                     <input type="hidden" name="action" value="delete_transaction">
@@ -1079,7 +1112,7 @@ require_once __DIR__ . '/includes/header.php';
                                             <?php endif; ?>
                                         <?php endif; ?>
 
-                                        <?php if (isCompanyAdmin()): ?>
+                                        <?php if (canDeleteExpenses()): ?>
                                             <form action="client_view.php?id=<?= $clientId ?>" method="POST" class="inline" onsubmit="return confirm('حذف هذه الحركة سيعيد حساب رصيد خزنة العميل. هل أنت متأكد؟');">
                                                 <?= getCSRFInput() ?>
                                                 <input type="hidden" name="action" value="delete_transaction">
