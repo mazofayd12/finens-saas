@@ -689,27 +689,59 @@ function generateClientAccountControlXlsx(
     ) {
         $s1 = $xlsx->addSheet('Account Control', ['rtl' => false, 'zoomScale' => 100]);
 
-        // Column widths matching reference template (Cols A..U = 1..21)
-        $xlsx->setColWidths($s1, [
+        $hasCommission = false;
+        foreach ($projects as $p) {
+            if ((float)($p['commission_cost'] ?? 0) > 0.001) {
+                $hasCommission = true;
+                break;
+            }
+        }
+        $off = $hasCommission ? 1 : 0;
+        $lastCol = 21 + $off;
+        $lastColLtr = SimpleXlsxBuilder::colIndexToLetter($lastCol);
+        $colLastBreakLtr = SimpleXlsxBuilder::colIndexToLetter(11 + $off);
+        $colTotalOrd = 12 + $off;
+        $colPaid = 13 + $off;
+        $colRem = 14 + $off;
+        $colTotalOrdLtr = SimpleXlsxBuilder::colIndexToLetter($colTotalOrd);
+        $colPaidLtr = SimpleXlsxBuilder::colIndexToLetter($colPaid);
+
+        // Column widths matching reference template (Cols A..U or A..V when Commission present)
+        $widths = [
             1 => 5.5,  2 => 18,   3 => 19,   4 => 15,   5 => 20,
-            6 => 20,   7 => 15,   8 => 14.5, 9 => 13,   10 => 12,
-            11 => 13,  12 => 15,  13 => 16,  14 => 16,  15 => 13,
-            16 => 15,  17 => 15,  18 => 14,  19 => 14,  20 => 19,  21 => 15,
-        ]);
+            6 => 20,   7 => 15,   8 => 14.5,
+        ];
+        if ($hasCommission) {
+            $widths[9] = 13;
+        }
+        $widths[9 + $off] = 13;
+        $widths[10 + $off] = 12;
+        $widths[11 + $off] = 13;
+        $widths[12 + $off] = 15;
+        $widths[13 + $off] = 16;
+        $widths[14 + $off] = 16;
+        $widths[15 + $off] = 13;
+        $widths[16 + $off] = 15;
+        $widths[17 + $off] = 15;
+        $widths[18 + $off] = 14;
+        $widths[19 + $off] = 14;
+        $widths[20 + $off] = 19;
+        $widths[21 + $off] = 15;
+        $xlsx->setColWidths($s1, $widths);
 
         $clientTitle = strtoupper(trim($client['name'])) . ' — ACCOUNT CONTROL';
         $subtitleText = trim(($client['company_name'] ?? '') . '   |   كشف الحساب الشامل ومراقبة الطلبيات   |   تاريخ التصدير: ' . date('Y-m-d'));
 
-        // Row 1 & Row 2 Banners (A1:U1, A2:U2)
+        // Row 1 & Row 2 Banners
         $xlsx->setRowHeight($s1, 1, 28);
         $xlsx->setCell($s1, 1, 1, $clientTitle, $stTitle);
-        $xlsx->fillRangeStyle($s1, 1, 1, 1, 21, $stTitle);
-        $xlsx->mergeCells($s1, 'A1:U1');
+        $xlsx->fillRangeStyle($s1, 1, 1, 1, $lastCol, $stTitle);
+        $xlsx->mergeCells($s1, "A1:{$lastColLtr}1");
 
         $xlsx->setRowHeight($s1, 2, 18);
         $xlsx->setCell($s1, 2, 1, $subtitleText, $stSubtitle);
-        $xlsx->fillRangeStyle($s1, 2, 1, 2, 21, $stSubtitle);
-        $xlsx->mergeCells($s1, 'A2:U2');
+        $xlsx->fillRangeStyle($s1, 2, 1, 2, $lastCol, $stSubtitle);
+        $xlsx->mergeCells($s1, "A2:{$lastColLtr}2");
 
         // Determine distinct companies / sub-clients for top summary table
         $subClients = [];
@@ -784,11 +816,12 @@ function generateClientAccountControlXlsx(
                 $sc = in_array($p['title'], $subClients, true) ? $p['title'] : $fallbackSub;
             }
             $oCost = (float)($p['order_cost'] ?? 0);
+            $cCost = (float)($p['commission_cost'] ?? 0);
             $sCost = (float)($p['shipping_cost'] ?? 0);
             $dCost = (float)($p['docs_cost'] ?? 0);
             $sbCost = (float)($p['saber_cost'] ?? 0);
             $agreed = (float)($p['agreed_amount'] ?? 0);
-            $totalOrder = $oCost + $sCost + $dCost + $sbCost;
+            $totalOrder = $oCost + $cCost + $sCost + $dCost + $sbCost;
             if ($totalOrder <= 0.001 && $agreed > 0.001) {
                 $oCost = $agreed;
                 $totalOrder = $agreed;
@@ -803,6 +836,7 @@ function generateClientAccountControlXlsx(
                 'title'          => $p['title'],
                 'sub'            => $sc,
                 'order_cost'     => $oCost,
+                'comm_cost'      => $cCost,
                 'shipping_cost'  => $sCost,
                 'docs_cost'      => $dCost,
                 'saber_cost'     => $sbCost,
@@ -853,7 +887,7 @@ function generateClientAccountControlXlsx(
 
             $xlsx->setCell($s1, $r, 2, $scName, $stT);
             $xlsx->setCell($s1, $r, 3, ['formula' => "SUMIF(\$D\${$dataStartRow}:\$D\${$dataEndRow},B{$r},\$C\${$dataStartRow}:\$C\${$dataEndRow})", 'value' => $recSum], $stN);
-            $xlsx->setCell($s1, $r, 4, ['formula' => "SUMIF(\$G\${$dataStartRow}:\$G\${$dataEndRow},B{$r},\$L\${$dataStartRow}:\$L\${$dataEndRow})", 'value' => $ordSum], $stN);
+            $xlsx->setCell($s1, $r, 4, ['formula' => "SUMIF(\$G\${$dataStartRow}:\$G\${$dataEndRow},B{$r},\${$colTotalOrdLtr}\${$dataStartRow}:\${$colTotalOrdLtr}\${$dataEndRow})", 'value' => $ordSum], $stN);
             $xlsx->setCell($s1, $r, 5, ['formula' => "D{$r}-C{$r}", 'value' => $ordSum - $recSum], $stN);
         }
 
@@ -868,13 +902,13 @@ function generateClientAccountControlXlsx(
         $grandPaid = array_sum(array_column($normProjects, 'paid'));
         $xlsx->setRowHeight($s1, $paidTotalRow, 23);
         $xlsx->setCell($s1, $paidTotalRow, 2, 'اجمالي المدفوعات', $stRoseLabel);
-        $xlsx->setCell($s1, $paidTotalRow, 3, ['formula' => "SUM(M{$dataStartRow}:M{$dataEndRow})", 'value' => $grandPaid], $stCashNum);
+        $xlsx->setCell($s1, $paidTotalRow, 3, ['formula' => "SUM({$colPaidLtr}{$dataStartRow}:{$colPaidLtr}{$dataEndRow})", 'value' => $grandPaid], $stCashNum);
 
         // Available Cash / Client Advances Row ("الكاش المتاح")
         $cashAvailable = $grandRec - $grandPaid;
         $xlsx->setRowHeight($s1, $cashAvailRow, 23);
         $xlsx->setCell($s1, $cashAvailRow, 2, 'الكاش المتاح', $stRoseLabel);
-        $xlsx->setCell($s1, $cashAvailRow, 3, ['formula' => "SUM(C{$dataStartRow}:C{$dataEndRow})-SUM(M{$dataStartRow}:M{$dataEndRow})", 'value' => $cashAvailable], $stCashNum);
+        $xlsx->setCell($s1, $cashAvailRow, 3, ['formula' => "SUM(C{$dataStartRow}:C{$dataEndRow})-SUM({$colPaidLtr}{$dataStartRow}:{$colPaidLtr}{$dataEndRow})", 'value' => $cashAvailable], $stCashNum);
         if ($cashAvailable < -0.001) {
             $xlsx->setCell($s1, $cashAvailRow, 4, 'بند سلفيات العميل (مستحق للشركة)', $stNoteRed);
             $xlsx->fillRangeStyle($s1, $cashAvailRow, 4, $cashAvailRow, 5, $stNoteRed);
@@ -890,10 +924,10 @@ function generateClientAccountControlXlsx(
         $banners = [
             [1, 5, 'CUSTOMER TRANSACTIONS', $stSecLightBlue],
             [6, 7, 'ORDER INFO', $stSecRose],
-            [8, 11, 'COST BREAKDOWN', $stSecLightBlue],
-            [12, 14, 'PAYMENT', $stSecRose],
-            [15, 17, 'STATUS', $stSecMedBlue],
-            [18, 21, 'DATES & LOGISTICS', $stSecMedBlue],
+            [8, 11 + $off, 'COST BREAKDOWN', $stSecLightBlue],
+            [12 + $off, 14 + $off, 'PAYMENT', $stSecRose],
+            [15 + $off, 17 + $off, 'STATUS', $stSecMedBlue],
+            [18 + $off, 21 + $off, 'DATES & LOGISTICS', $stSecMedBlue],
         ];
         foreach ($banners as [$c1, $c2, $label, $st]) {
             $xlsx->setCell($s1, $bannerRow, $c1, $label, $st);
@@ -912,20 +946,23 @@ function generateClientAccountControlXlsx(
             6 => 'اسم الطلبية',
             7 => 'اسم العميل.',
             8 => 'قيمة الطلبية',
-            9 => 'الشحن',
-            10 => 'المستندات',
-            11 => 'سابر',
-            12 => 'اجمالي الطلبية',
-            13 => 'مدفوع من الطلبية',
-            14 => 'متبقي',
-            15 => 'حالة الدفع',
-            16 => 'هل تم الشحن؟',
-            17 => 'حالة المستندات',
-            18 => 'حالة الطلبية',
-            19 => 'تاريخ الشحن',
-            20 => 'رقم الحاوية / البوليصة',
-            21 => 'تاريخ الوصول',
         ];
+        if ($hasCommission) {
+            $headers[9] = 'العمولة';
+        }
+        $headers[9 + $off]  = 'الشحن';
+        $headers[10 + $off] = $hasCommission ? 'المستندات و DHL' : 'المستندات';
+        $headers[11 + $off] = $hasCommission ? 'CargoX / سابر' : 'سابر';
+        $headers[12 + $off] = 'اجمالي الطلبية';
+        $headers[13 + $off] = 'مدفوع من الطلبية';
+        $headers[14 + $off] = 'متبقي';
+        $headers[15 + $off] = 'حالة الدفع';
+        $headers[16 + $off] = 'هل تم الشحن؟';
+        $headers[17 + $off] = 'حالة المستندات';
+        $headers[18 + $off] = 'حالة الطلبية';
+        $headers[19 + $off] = 'تاريخ الشحن';
+        $headers[20 + $off] = 'رقم الحاوية / البوليصة';
+        $headers[21 + $off] = 'تاريخ الوصول';
         foreach ($headers as $cIdx => $hdrText) {
             $xlsx->setCell($s1, $headerRow, $cIdx, $hdrText, $stTblHdr);
         }
@@ -954,34 +991,37 @@ function generateClientAccountControlXlsx(
                 $xlsx->setCell($s1, $r, 6, $proj['title'], $stDataBold[$z]);
                 $xlsx->setCell($s1, $r, 7, $proj['sub'], $stDataCenter[$z]);
                 $xlsx->setCell($s1, $r, 8, $proj['order_cost'], $stDataMoney[$z]);
-                $xlsx->setCell($s1, $r, 9, $proj['shipping_cost'], $stDataMoney[$z]);
-                $xlsx->setCell($s1, $r, 10, $proj['docs_cost'], $stDataMoney[$z]);
-                $xlsx->setCell($s1, $r, 11, $proj['saber_cost'], $stDataMoney[$z]);
-                $xlsx->setCell($s1, $r, 12, ['formula' => "SUM(H{$r}:K{$r})", 'value' => $proj['total_order']], $stDataMoneyBold[$z]);
-                $xlsx->setCell($s1, $r, 13, $proj['paid'], $stDataMoneyBold[$z]);
+                if ($hasCommission) {
+                    $xlsx->setCell($s1, $r, 9, $proj['comm_cost'], $stDataMoney[$z]);
+                }
+                $xlsx->setCell($s1, $r, 9 + $off, $proj['shipping_cost'], $stDataMoney[$z]);
+                $xlsx->setCell($s1, $r, 10 + $off, $proj['docs_cost'], $stDataMoney[$z]);
+                $xlsx->setCell($s1, $r, 11 + $off, $proj['saber_cost'], $stDataMoney[$z]);
+                $xlsx->setCell($s1, $r, $colTotalOrd, ['formula' => "SUM(H{$r}:{$colLastBreakLtr}{$r})", 'value' => $proj['total_order']], $stDataMoneyBold[$z]);
+                $xlsx->setCell($s1, $r, $colPaid, $proj['paid'], $stDataMoneyBold[$z]);
                 $remStyle = $proj['rem'] > 0.01 ? $stDataMoneyRed[$z] : $stDataMoneyGreen[$z];
-                $xlsx->setCell($s1, $r, 14, ['formula' => "L{$r}-M{$r}", 'value' => $proj['rem']], $remStyle);
-                $xlsx->setCell($s1, $r, 15, $proj['pay_status'], $badgeStyle($proj['pay_status']));
-                $xlsx->setCell($s1, $r, 16, $proj['ship_status'], $badgeStyle($proj['ship_status']));
-                $xlsx->setCell($s1, $r, 17, $proj['docs_status'], $badgeStyle($proj['docs_status']));
-                $xlsx->setCell($s1, $r, 18, $proj['order_status'], $badgeStyle($proj['order_status']));
-                $xlsx->setCell($s1, $r, 19, $proj['ship_date'], $stDataCenter[$z]);
-                $xlsx->setCell($s1, $r, 20, $proj['container_bl'], $stDataCenter[$z]);
-                $xlsx->setCell($s1, $r, 21, $proj['arrival_date'], $stDataCenter[$z]);
+                $xlsx->setCell($s1, $r, $colRem, ['formula' => "{$colTotalOrdLtr}{$r}-{$colPaidLtr}{$r}", 'value' => $proj['rem']], $remStyle);
+                $xlsx->setCell($s1, $r, 15 + $off, $proj['pay_status'], $badgeStyle($proj['pay_status']));
+                $xlsx->setCell($s1, $r, 16 + $off, $proj['ship_status'], $badgeStyle($proj['ship_status']));
+                $xlsx->setCell($s1, $r, 17 + $off, $proj['docs_status'], $badgeStyle($proj['docs_status']));
+                $xlsx->setCell($s1, $r, 18 + $off, $proj['order_status'], $badgeStyle($proj['order_status']));
+                $xlsx->setCell($s1, $r, 19 + $off, $proj['ship_date'], $stDataCenter[$z]);
+                $xlsx->setCell($s1, $r, 20 + $off, $proj['container_bl'], $stDataCenter[$z]);
+                $xlsx->setCell($s1, $r, 21 + $off, $proj['arrival_date'], $stDataCenter[$z]);
             } else {
-                for ($c = 6; $c <= 11; $c++) {
+                for ($c = 6; $c <= 11 + $off; $c++) {
                     $xlsx->setCell($s1, $r, $c, null, $c >= 8 ? $stDataMoney[$z] : $stDataCenter[$z]);
                 }
-                $xlsx->setCell($s1, $r, 12, ['formula' => "SUM(H{$r}:K{$r})", 'value' => 0], $stDataMoney[$z]);
-                $xlsx->setCell($s1, $r, 13, null, $stDataMoney[$z]);
-                $xlsx->setCell($s1, $r, 14, ['formula' => "L{$r}-M{$r}", 'value' => 0], $stDataMoney[$z]);
-                for ($c = 15; $c <= 21; $c++) {
+                $xlsx->setCell($s1, $r, $colTotalOrd, ['formula' => "SUM(H{$r}:{$colLastBreakLtr}{$r})", 'value' => 0], $stDataMoney[$z]);
+                $xlsx->setCell($s1, $r, $colPaid, null, $stDataMoney[$z]);
+                $xlsx->setCell($s1, $r, $colRem, ['formula' => "{$colTotalOrdLtr}{$r}-{$colPaidLtr}{$r}", 'value' => 0], $stDataMoney[$z]);
+                for ($c = 15 + $off; $c <= $lastCol; $c++) {
                     $xlsx->setCell($s1, $r, $c, null, $stDataCenter[$z]);
                 }
             }
         }
 
-        $xlsx->setAutoFilter($s1, "A{$headerRow}:U{$dataEndRow}");
+        $xlsx->setAutoFilter($s1, "A{$headerRow}:{$lastColLtr}{$dataEndRow}");
     };
 
     $buildExpensesSheet = function () use (

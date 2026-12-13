@@ -238,8 +238,11 @@ function ensureDatabaseTablesExist(): void {
             client_id INTEGER NOT NULL,
             title VARCHAR(255) NOT NULL,
             sub_client VARCHAR(150) NULL,
+            contact_person VARCHAR(150) NULL,
+            invoice_no VARCHAR(150) NULL,
             description TEXT NULL,
             order_cost DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
+            commission_cost DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
             shipping_cost DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
             docs_cost DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
             saber_cost DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
@@ -318,7 +321,10 @@ function ensureDatabaseTablesExist(): void {
         if (!empty($cpCols)) {
             $cpAddCols = [
                 'sub_client'      => "VARCHAR(150) NULL",
+                'contact_person'  => "VARCHAR(150) NULL",
+                'invoice_no'      => "VARCHAR(150) NULL",
                 'order_cost'      => "DECIMAL(15, 2) NOT NULL DEFAULT 0.00",
+                'commission_cost' => "DECIMAL(15, 2) NOT NULL DEFAULT 0.00",
                 'shipping_cost'   => "DECIMAL(15, 2) NOT NULL DEFAULT 0.00",
                 'docs_cost'       => "DECIMAL(15, 2) NOT NULL DEFAULT 0.00",
                 'saber_cost'      => "DECIMAL(15, 2) NOT NULL DEFAULT 0.00",

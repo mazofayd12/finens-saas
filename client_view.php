@@ -45,11 +45,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $subClient = trim($_POST['sub_client'] ?? '');
         $description = trim($_POST['description'] ?? '');
         $orderCost = max(0.0, (float)($_POST['order_cost'] ?? 0));
+        $commissionCost = max(0.0, (float)($_POST['commission_cost'] ?? 0));
         $shippingCost = max(0.0, (float)($_POST['shipping_cost'] ?? 0));
         $docsCost = max(0.0, (float)($_POST['docs_cost'] ?? 0));
         $saberCost = max(0.0, (float)($_POST['saber_cost'] ?? 0));
         $agreedAmount = max(0.0, (float)($_POST['agreed_amount'] ?? 0));
-        $breakdownSum = $orderCost + $shippingCost + $docsCost + $saberCost;
+        $breakdownSum = $orderCost + $commissionCost + $shippingCost + $docsCost + $saberCost;
         if ($breakdownSum > 0.001) {
             $agreedAmount = $breakdownSum;
         } elseif ($agreedAmount > 0.001) {
@@ -70,12 +71,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $ins = $db->prepare("
                 INSERT INTO client_projects (
                     company_id, client_id, title, sub_client, description,
-                    order_cost, shipping_cost, docs_cost, saber_cost, agreed_amount,
+                    order_cost, commission_cost, shipping_cost, docs_cost, saber_cost, agreed_amount,
                     currency, status, shipping_status, docs_status,
                     start_date, shipping_date, container_bl, arrival_date, created_at
                 ) VALUES (
                     :cid, :clid, :title, :subc, :desc,
-                    :ocost, :scost, :dcost, :sbcost, :amt,
+                    :ocost, :ccost, :scost, :dcost, :sbcost, :amt,
                     :curr, :st, :sst, :dst,
                     :sdate, :shdate, :cbl, :adate, :now
                 )
@@ -87,6 +88,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ':subc' => $subClient ?: null,
                 ':desc' => $description,
                 ':ocost' => $orderCost,
+                ':ccost' => $commissionCost,
                 ':scost' => $shippingCost,
                 ':dcost' => $docsCost,
                 ':sbcost' => $saberCost,
@@ -114,11 +116,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $subClient = trim($_POST['sub_client'] ?? '');
         $description = trim($_POST['description'] ?? '');
         $orderCost = max(0.0, (float)($_POST['order_cost'] ?? 0));
+        $commissionCost = max(0.0, (float)($_POST['commission_cost'] ?? 0));
         $shippingCost = max(0.0, (float)($_POST['shipping_cost'] ?? 0));
         $docsCost = max(0.0, (float)($_POST['docs_cost'] ?? 0));
         $saberCost = max(0.0, (float)($_POST['saber_cost'] ?? 0));
         $agreedAmount = max(0.0, (float)($_POST['agreed_amount'] ?? 0));
-        $breakdownSum = $orderCost + $shippingCost + $docsCost + $saberCost;
+        $breakdownSum = $orderCost + $commissionCost + $shippingCost + $docsCost + $saberCost;
         if ($breakdownSum > 0.001) {
             $agreedAmount = $breakdownSum;
         } elseif ($agreedAmount > 0.001) {
@@ -137,7 +140,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $upd = $db->prepare("
                 UPDATE client_projects
                 SET title = :title, sub_client = :subc, description = :desc,
-                    order_cost = :ocost, shipping_cost = :scost, docs_cost = :dcost, saber_cost = :sbcost,
+                    order_cost = :ocost, commission_cost = :ccost, shipping_cost = :scost, docs_cost = :dcost, saber_cost = :sbcost,
                     agreed_amount = :amt, currency = :curr, status = :st,
                     shipping_status = :sst, docs_status = :dst,
                     start_date = :sdate, shipping_date = :shdate, container_bl = :cbl, arrival_date = :adate
@@ -148,6 +151,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 ':subc' => $subClient ?: null,
                 ':desc' => $description,
                 ':ocost' => $orderCost,
+                ':ccost' => $commissionCost,
                 ':scost' => $shippingCost,
                 ':dcost' => $docsCost,
                 ':sbcost' => $saberCost,
@@ -1123,22 +1127,26 @@ require_once __DIR__ . '/includes/header.php';
 
             <div class="p-3 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-2.5">
                 <p class="text-[11px] font-black text-slate-700">تفصيل تكلفة الطلبية (اختياري — يُجمع تلقائياً في الإجمالي)</p>
-                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
                     <div>
                         <label class="block text-[10px] font-bold text-slate-600 mb-1">قيمة الطلبية</label>
-                        <input type="number" step="0.01" min="0" name="order_cost" value="0" oninput="syncProjectTotal('add')" id="add_order_cost" class="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-bold">
+                        <input type="number" step="0.01" min="0" name="order_cost" value="0" oninput="syncProjectTotal('add')" id="add_order_cost" class="w-full bg-white border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-bold">
+                    </div>
+                    <div>
+                        <label class="block text-[10px] font-bold text-slate-600 mb-1">العمولة</label>
+                        <input type="number" step="0.01" min="0" name="commission_cost" value="0" oninput="syncProjectTotal('add')" id="add_commission_cost" class="w-full bg-white border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-bold">
                     </div>
                     <div>
                         <label class="block text-[10px] font-bold text-slate-600 mb-1">الشحن</label>
-                        <input type="number" step="0.01" min="0" name="shipping_cost" value="0" oninput="syncProjectTotal('add')" id="add_shipping_cost" class="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-bold">
+                        <input type="number" step="0.01" min="0" name="shipping_cost" value="0" oninput="syncProjectTotal('add')" id="add_shipping_cost" class="w-full bg-white border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-bold">
                     </div>
                     <div>
                         <label class="block text-[10px] font-bold text-slate-600 mb-1">المستندات</label>
-                        <input type="number" step="0.01" min="0" name="docs_cost" value="0" oninput="syncProjectTotal('add')" id="add_docs_cost" class="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-bold">
+                        <input type="number" step="0.01" min="0" name="docs_cost" value="0" oninput="syncProjectTotal('add')" id="add_docs_cost" class="w-full bg-white border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-bold">
                     </div>
                     <div>
-                        <label class="block text-[10px] font-bold text-slate-600 mb-1">سابر</label>
-                        <input type="number" step="0.01" min="0" name="saber_cost" value="0" oninput="syncProjectTotal('add')" id="add_saber_cost" class="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-bold">
+                        <label class="block text-[10px] font-bold text-slate-600 mb-1">سابر / CargoX</label>
+                        <input type="number" step="0.01" min="0" name="saber_cost" value="0" oninput="syncProjectTotal('add')" id="add_saber_cost" class="w-full bg-white border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-bold">
                     </div>
                 </div>
                 <div class="grid grid-cols-2 gap-3 pt-1">
@@ -1242,22 +1250,26 @@ require_once __DIR__ . '/includes/header.php';
 
             <div class="p-3 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-2.5">
                 <p class="text-[11px] font-black text-slate-700">تفصيل تكلفة الطلبية</p>
-                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
                     <div>
                         <label class="block text-[10px] font-bold text-slate-600 mb-1">قيمة الطلبية</label>
-                        <input type="number" step="0.01" min="0" name="order_cost" id="edit_order_cost" oninput="syncProjectTotal('edit')" class="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-bold">
+                        <input type="number" step="0.01" min="0" name="order_cost" id="edit_order_cost" oninput="syncProjectTotal('edit')" class="w-full bg-white border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-bold">
+                    </div>
+                    <div>
+                        <label class="block text-[10px] font-bold text-slate-600 mb-1">العمولة</label>
+                        <input type="number" step="0.01" min="0" name="commission_cost" id="edit_commission_cost" oninput="syncProjectTotal('edit')" class="w-full bg-white border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-bold">
                     </div>
                     <div>
                         <label class="block text-[10px] font-bold text-slate-600 mb-1">الشحن</label>
-                        <input type="number" step="0.01" min="0" name="shipping_cost" id="edit_shipping_cost" oninput="syncProjectTotal('edit')" class="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-bold">
+                        <input type="number" step="0.01" min="0" name="shipping_cost" id="edit_shipping_cost" oninput="syncProjectTotal('edit')" class="w-full bg-white border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-bold">
                     </div>
                     <div>
                         <label class="block text-[10px] font-bold text-slate-600 mb-1">المستندات</label>
-                        <input type="number" step="0.01" min="0" name="docs_cost" id="edit_docs_cost" oninput="syncProjectTotal('edit')" class="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-bold">
+                        <input type="number" step="0.01" min="0" name="docs_cost" id="edit_docs_cost" oninput="syncProjectTotal('edit')" class="w-full bg-white border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-bold">
                     </div>
                     <div>
-                        <label class="block text-[10px] font-bold text-slate-600 mb-1">سابر</label>
-                        <input type="number" step="0.01" min="0" name="saber_cost" id="edit_saber_cost" oninput="syncProjectTotal('edit')" class="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-bold">
+                        <label class="block text-[10px] font-bold text-slate-600 mb-1">سابر / CargoX</label>
+                        <input type="number" step="0.01" min="0" name="saber_cost" id="edit_saber_cost" oninput="syncProjectTotal('edit')" class="w-full bg-white border border-slate-300 rounded-lg px-2 py-1.5 text-xs font-bold">
                     </div>
                 </div>
                 <div class="grid grid-cols-2 gap-3 pt-1">
@@ -1595,10 +1607,11 @@ function openExpenseModal(projId = '', curr = '$') {
 
 function syncProjectTotal(prefix) {
     const o = parseFloat(document.getElementById(prefix + '_order_cost')?.value || 0) || 0;
+    const c = parseFloat(document.getElementById(prefix + '_commission_cost')?.value || 0) || 0;
     const s = parseFloat(document.getElementById(prefix + '_shipping_cost')?.value || 0) || 0;
     const d = parseFloat(document.getElementById(prefix + '_docs_cost')?.value || 0) || 0;
     const sb = parseFloat(document.getElementById(prefix + '_saber_cost')?.value || 0) || 0;
-    const sum = o + s + d + sb;
+    const sum = o + c + s + d + sb;
     const targetId = prefix === 'add' ? 'add_agreed_amount' : 'edit_proj_amount';
     const el = document.getElementById(targetId);
     if (el && sum > 0) {
@@ -1611,6 +1624,7 @@ function openEditProjectModal(p) {
     document.getElementById('edit_proj_title').value = p.title || '';
     document.getElementById('edit_proj_sub_client').value = p.sub_client || '';
     document.getElementById('edit_order_cost').value = p.order_cost || '0';
+    document.getElementById('edit_commission_cost').value = p.commission_cost || '0';
     document.getElementById('edit_shipping_cost').value = p.shipping_cost || '0';
     document.getElementById('edit_docs_cost').value = p.docs_cost || '0';
     document.getElementById('edit_saber_cost').value = p.saber_cost || '0';
