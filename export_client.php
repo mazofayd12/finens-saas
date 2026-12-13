@@ -80,7 +80,7 @@ $advances = getClientAdvanceBalances($clid);
 
 // Fetch Transactions
 $txSql = "
-    SELECT ct.*, cp.title as project_title, cp.sub_client as project_sub_client, r.receipt_number, r.qr_token as receipt_qr_token
+    SELECT ct.*, cp.title as project_title, cp.sub_client as project_sub_client, r.receipt_number
     FROM client_transactions ct
     LEFT JOIN client_projects cp ON ct.project_id = cp.id
     LEFT JOIN receipts r ON ct.receipt_id = r.id

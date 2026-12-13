@@ -562,13 +562,13 @@ function xlsxMapOrderStatus(string $status): string
 /**
  * Resolve public scheme + host + base path for clickable receipt QR verification links inside XLSX.
  */
-function xlsxBuildReceiptUrl(?string $qrToken): ?string
+function xlsxBuildReceiptUrl(?string $receiptNumber): ?string
 {
-    if (empty($qrToken)) {
+    if (empty($receiptNumber)) {
         return null;
     }
     if (function_exists('getReceiptPublicUrl')) {
-        $url = getReceiptPublicUrl($qrToken);
+        $url = getReceiptPublicUrl($receiptNumber);
         if (str_starts_with($url, 'http://') || str_starts_with($url, 'https://')) {
             return $url;
         }
@@ -576,7 +576,7 @@ function xlsxBuildReceiptUrl(?string $qrToken): ?string
     $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
     $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
     $baseDir = rtrim(dirname($_SERVER['SCRIPT_NAME'] ?? ''), '/\\');
-    return "{$scheme}://{$host}{$baseDir}/view_receipt.php?token=" . urlencode($qrToken);
+    return "{$scheme}://{$host}{$baseDir}/view_receipt.php?r=" . urlencode($receiptNumber);
 }
 
 /**
@@ -1135,7 +1135,7 @@ function generateClientAccountControlXlsx(
             $sumDep += $amt;
             $sc = trim((string)($d['sub_client'] ?? ($d['project_sub_client'] ?? $client['name'])));
             $ref = trim((string)($d['reference_no'] ?? '')) ?: '-';
-            $recUrl = xlsxBuildReceiptUrl($d['receipt_qr_token'] ?? null);
+            $recUrl = xlsxBuildReceiptUrl($d['receipt_number'] ?? null);
             $recLabel = !empty($d['receipt_number'])
                 ? ($recUrl ? 'إيصال ' . $d['receipt_number'] . ' (فتح QR)' : 'إيصال ' . $d['receipt_number'])
                 : '-';
