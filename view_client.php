@@ -26,6 +26,7 @@ if (!$client) {
     $cid = (int)$client['company_id'];
 
     $balances = getClientSafeBalances($clid);
+    $advances = getClientAdvanceBalances($clid);
 
     $pSql = "SELECT * FROM client_projects WHERE client_id = :clid AND company_id = :cid";
     $pParams = [':clid' => $clid, ':cid' => $cid];
@@ -145,7 +146,26 @@ $pageTitle = $client ? ("كشف حساب العميل: " . $client['name']) : "�
                 </div>
             </div>
 
-            <!-- Safe Balances -->
+            <!-- Safe Balances & Advances -->
+            <?php
+            $activePublicAdvances = array_filter($advances, fn($a) => $a > 0.001);
+            if (!empty($activePublicAdvances)):
+            ?>
+                <div class="p-4 rounded-2xl bg-amber-50 border border-amber-300 shadow-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                    <div>
+                        <span class="font-black text-amber-950 text-sm block">بند سلفيات العميل (مبالغ مصروفة بالزيادة عن الخزنة)</span>
+                        <span class="text-xs text-amber-800">مبالغ تم دفعها لحسابكم وهي مستحقة السداد وتُخصم تلقائياً من التحويلات القادمة.</span>
+                    </div>
+                    <div class="flex flex-wrap gap-2">
+                        <?php foreach ($activePublicAdvances as $aCurr => $aAmt): ?>
+                            <span class="px-3 py-1.5 rounded-xl bg-white border border-amber-400 font-black text-rose-700 dir-ltr text-sm">
+                                <?= formatMoney($aAmt, $aCurr) ?>
+                            </span>
+                        <?php endforeach; ?>
+                    </div>
+                </div>
+            <?php endif; ?>
+
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <?php if (empty($balances)): ?>
                     <div class="bg-white rounded-2xl p-5 border border-slate-200">
@@ -153,13 +173,20 @@ $pageTitle = $client ? ("كشف حساب العميل: " . $client['name']) : "�
                         <span class="text-2xl font-black text-slate-800 mt-1 block">0.00</span>
                     </div>
                 <?php else: ?>
-                    <?php foreach ($balances as $curr => $bal): ?>
-                        <div class="bg-white rounded-2xl p-5 border <?= $bal >= 0 ? 'border-emerald-200' : 'border-rose-300' ?> shadow-xs">
+                    <?php foreach ($balances as $curr => $bal):
+                        $aBal = $advances[$curr] ?? 0.00;
+                    ?>
+                        <div class="bg-white rounded-2xl p-5 border <?= $aBal > 0.001 ? 'border-amber-300' : 'border-emerald-200' ?> shadow-xs">
                             <span class="text-xs font-bold text-slate-500 block">الرصيد الحالي بخزنة العميل (<?= htmlspecialchars($curr) ?>)</span>
-                            <span class="text-2xl font-black mt-1 block dir-ltr text-right <?= $bal >= 0 ? 'text-emerald-600' : 'text-rose-600' ?>">
+                            <span class="text-2xl font-black mt-1 block dir-ltr text-right text-emerald-600">
                                 <?= formatMoney($bal, $curr) ?>
-                                <?= $bal < 0 ? ' (مستحق للشركة)' : '' ?>
                             </span>
+                            <?php if ($aBal > 0.001): ?>
+                                <div class="mt-2 pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
+                                    <span class="font-bold text-amber-900">بند سلفيات العميل:</span>
+                                    <span class="font-black text-rose-700 dir-ltr"><?= formatMoney($aBal, $curr) ?></span>
+                                </div>
+                            <?php endif; ?>
                         </div>
                     <?php endforeach; ?>
                 <?php endif; ?>
@@ -250,7 +277,12 @@ $pageTitle = $client ? ("كشف حساب العميل: " . $client['name']) : "�
                                         <td class="p-3.5">
                                             <span class="font-bold text-slate-900 block"><?= htmlspecialchars($e['category']) ?></span>
                                             <?php if (!empty($e['description'])): ?>
-                                                <span class="text-[11px] text-slate-500"><?= htmlspecialchars($e['description']) ?></span>
+                                                <span class="text-[11px] text-slate-500 block"><?= htmlspecialchars($e['description']) ?></span>
+                                            <?php endif; ?>
+                                            <?php if ((float)($e['advance_amount'] ?? 0) > 0): ?>
+                                                <span class="inline-block mt-1 bg-amber-100 text-amber-900 border border-amber-300 px-2 py-0.5 rounded-md text-[10px] font-bold">
+                                                    منه في بند سلفيات العميل: <?= formatMoney($e['advance_amount'], $e['currency']) ?>
+                                                </span>
                                             <?php endif; ?>
                                         </td>
                                         <td class="p-3.5 whitespace-nowrap font-black text-rose-600 dir-ltr text-right">

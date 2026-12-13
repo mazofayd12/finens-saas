@@ -588,6 +588,7 @@ function ensureClientModuleTables(): void {
             client_id INTEGER NOT NULL,
             currency VARCHAR(20) NOT NULL,
             balance DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
+            advance_balance DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             UNIQUE(client_id, currency),
             FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
@@ -608,6 +609,9 @@ function ensureClientModuleTables(): void {
             currency VARCHAR(20) NOT NULL DEFAULT '$',
             balance_before DECIMAL(15, 2) NOT NULL,
             balance_after DECIMAL(15, 2) NOT NULL,
+            paid_from_safe DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
+            advance_amount DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
+            is_advance INTEGER NOT NULL DEFAULT 0,
             description TEXT NULL,
             attachment_path VARCHAR(255) NULL,
             receipt_id INTEGER NULL,
@@ -624,6 +628,22 @@ function ensureClientModuleTables(): void {
     ");
 
     try {
+        $csbCols = $db->query("PRAGMA table_info(client_safe_balances)")->fetchAll(PDO::FETCH_COLUMN, 1);
+        if (!empty($csbCols) && !in_array('advance_balance', $csbCols)) {
+            $db->exec("ALTER TABLE client_safe_balances ADD COLUMN advance_balance DECIMAL(15, 2) NOT NULL DEFAULT 0.00;");
+        }
+        $ctCols = $db->query("PRAGMA table_info(client_transactions)")->fetchAll(PDO::FETCH_COLUMN, 1);
+        if (!empty($ctCols)) {
+            if (!in_array('paid_from_safe', $ctCols)) {
+                $db->exec("ALTER TABLE client_transactions ADD COLUMN paid_from_safe DECIMAL(15, 2) NOT NULL DEFAULT 0.00;");
+            }
+            if (!in_array('advance_amount', $ctCols)) {
+                $db->exec("ALTER TABLE client_transactions ADD COLUMN advance_amount DECIMAL(15, 2) NOT NULL DEFAULT 0.00;");
+            }
+            if (!in_array('is_advance', $ctCols)) {
+                $db->exec("ALTER TABLE client_transactions ADD COLUMN is_advance INTEGER NOT NULL DEFAULT 0;");
+            }
+        }
         $recCols = $db->query("PRAGMA table_info(receipts)")->fetchAll(PDO::FETCH_COLUMN, 1);
         if (!empty($recCols)) {
             if (!in_array('client_id', $recCols)) {
@@ -657,7 +677,7 @@ function getClientPublicUrl(array $client, ?int $projectId = null): string {
 }
 
 /**
- * Syncs and returns all currency balances for a client's safe from client_transactions.
+ * Syncs and returns all currency safe & advance balances for a client by replaying ledger chronologically.
  */
 function syncClientSafeBalances(int $clientId): array {
     ensureClientModuleTables();
@@ -669,38 +689,79 @@ function syncClientSafeBalances(int $clientId): array {
     if (!$companyId) return [];
 
     $txStmt = $db->prepare("
-        SELECT currency,
-               COALESCE(SUM(CASE WHEN type = 'deposit' THEN amount ELSE -amount END), 0) as net_bal
+        SELECT id, type, amount, currency
         FROM client_transactions
         WHERE client_id = :clid
-        GROUP BY currency
+        ORDER BY transaction_date ASC, id ASC
     ");
     $txStmt->execute([':clid' => $clientId]);
-    $rows = $txStmt->fetchAll(PDO::FETCH_ASSOC);
+    $txs = $txStmt->fetchAll(PDO::FETCH_ASSOC);
+
+    $safeByCurr = [];
+    $advByCurr = [];
+    $updTx = $db->prepare("
+        UPDATE client_transactions
+        SET balance_before = :bb, balance_after = :ba, paid_from_safe = :pfs, advance_amount = :adv, is_advance = :isa
+        WHERE id = :tid
+    ");
+
+    foreach ($txs as $t) {
+        $curr = trim($t['currency'] ?: '$');
+        $amt = (float)$t['amount'];
+        $safeBefore = $safeByCurr[$curr] ?? 0.00;
+        $advBefore = $advByCurr[$curr] ?? 0.00;
+
+        if ($t['type'] === 'deposit') {
+            $settledAdv = min($advBefore, $amt);
+            $addedToSafe = $amt - $settledAdv;
+            $safeAfter = $safeBefore + $addedToSafe;
+            $advAfter = $advBefore - $settledAdv;
+            $paidFromSafe = $addedToSafe;
+            $advAmt = $settledAdv;
+            $isAdv = $settledAdv > 0.001 ? 1 : 0;
+        } else {
+            $paidFromSafe = min($safeBefore, $amt);
+            $overflowToAdv = $amt - $paidFromSafe;
+            $safeAfter = $safeBefore - $paidFromSafe;
+            $advAfter = $advBefore + $overflowToAdv;
+            $advAmt = $overflowToAdv;
+            $isAdv = $overflowToAdv > 0.001 ? 1 : 0;
+        }
+
+        $safeByCurr[$curr] = $safeAfter;
+        $advByCurr[$curr] = $advAfter;
+
+        $updTx->execute([
+            ':bb' => $safeBefore,
+            ':ba' => $safeAfter,
+            ':pfs' => $paidFromSafe,
+            ':adv' => $advAmt,
+            ':isa' => $isAdv,
+            ':tid' => (int)$t['id']
+        ]);
+    }
 
     $db->prepare("DELETE FROM client_safe_balances WHERE client_id = :clid")->execute([':clid' => $clientId]);
 
-    $balances = [];
     $now = date('Y-m-d H:i:s');
     $ins = $db->prepare("
-        INSERT INTO client_safe_balances (company_id, client_id, currency, balance, updated_at)
-        VALUES (:cid, :clid, :curr, :bal, :now)
+        INSERT INTO client_safe_balances (company_id, client_id, currency, balance, advance_balance, updated_at)
+        VALUES (:cid, :clid, :curr, :bal, :adv, :now)
     ");
 
-    foreach ($rows as $r) {
-        $curr = trim($r['currency'] ?: '$');
-        $bal = (float)$r['net_bal'];
-        $balances[$curr] = $bal;
+    $allCurrs = array_unique(array_merge(array_keys($safeByCurr), array_keys($advByCurr)));
+    foreach ($allCurrs as $curr) {
         $ins->execute([
             ':cid' => (int)$companyId,
             ':clid' => $clientId,
             ':curr' => $curr,
-            ':bal' => $bal,
+            ':bal' => $safeByCurr[$curr] ?? 0.00,
+            ':adv' => $advByCurr[$curr] ?? 0.00,
             ':now' => $now
         ]);
     }
 
-    return $balances;
+    return $safeByCurr;
 }
 
 /**
@@ -716,6 +777,17 @@ function getClientSafeBalances(int $clientId): array {
         $rows = syncClientSafeBalances($clientId);
     }
     return $rows;
+}
+
+/**
+ * Returns associative array [currency => advance_balance] for a client's advances ("بند سلفيات العميل").
+ */
+function getClientAdvanceBalances(int $clientId): array {
+    ensureClientModuleTables();
+    $db = getDBConnection();
+    $stmt = $db->prepare("SELECT currency, advance_balance FROM client_safe_balances WHERE client_id = :clid ORDER BY id ASC");
+    $stmt->execute([':clid' => $clientId]);
+    return $stmt->fetchAll(PDO::FETCH_KEY_PAIR);
 }
 
 /**
@@ -822,40 +894,49 @@ function recordClientTransaction(
 
         $currency = trim($currency ?: '$');
 
-        $balStmt = $db->prepare("SELECT balance FROM client_safe_balances WHERE client_id = :clid AND currency = :curr LIMIT 1");
+        $balStmt = $db->prepare("SELECT balance, advance_balance FROM client_safe_balances WHERE client_id = :clid AND currency = :curr LIMIT 1");
         $balStmt->execute([':clid' => $clientId, ':curr' => $currency]);
-        $currRow = $balStmt->fetchColumn();
+        $balRow = $balStmt->fetch(PDO::FETCH_ASSOC);
 
-        if ($currRow === false) {
-            $sumStmt = $db->prepare("
-                SELECT COALESCE(SUM(CASE WHEN type = 'deposit' THEN amount ELSE -amount END), 0)
-                FROM client_transactions
-                WHERE client_id = :clid AND currency = :curr
-            ");
-            $sumStmt->execute([':clid' => $clientId, ':curr' => $currency]);
-            $balanceBefore = (float)$sumStmt->fetchColumn();
-        } else {
-            $balanceBefore = (float)$currRow;
+        if (!$balRow) {
+            syncClientSafeBalances($clientId);
+            $balStmt->execute([':clid' => $clientId, ':curr' => $currency]);
+            $balRow = $balStmt->fetch(PDO::FETCH_ASSOC);
         }
 
+        $balanceBefore = $balRow ? (float)$balRow['balance'] : 0.00;
+        $advanceBefore = $balRow ? (float)$balRow['advance_balance'] : 0.00;
+
         if ($type === 'deposit') {
-            $balanceAfter = $balanceBefore + $amount;
+            // Settle any pending client advances ("بند سلفيات العميل") first, then remainder enters safe
+            $settledAdvance = min($advanceBefore, $amount);
+            $addedToSafe = $amount - $settledAdvance;
+            $balanceAfter = $balanceBefore + $addedToSafe;
+            $advanceAfter = $advanceBefore - $settledAdvance;
+            $paidFromSafe = $addedToSafe;
+            $advanceAmount = $settledAdvance;
+            $isAdvance = $settledAdvance > 0.001 ? 1 : 0;
         } else {
-            if (!$allowOverdraft && $amount > $balanceBefore) {
-                throw new Exception("رصيد خزنة العميل بالعملة ({$currency}) لا يكفي! المتاح: " . formatMoney($balanceBefore, $currency) . ". يمكنك تفعيل خيار السماح بالصرف المكشوف إذا رغبت.");
-            }
-            $balanceAfter = $balanceBefore - $amount;
+            // Never reject client expense if safe is insufficient: overflow goes automatically into "بند سلفيات العميل"
+            $paidFromSafe = min(max(0.00, $balanceBefore), $amount);
+            $overflowToAdvance = $amount - $paidFromSafe;
+            $balanceAfter = max(0.00, $balanceBefore - $paidFromSafe);
+            $advanceAfter = $advanceBefore + $overflowToAdvance;
+            $advanceAmount = $overflowToAdvance;
+            $isAdvance = $overflowToAdvance > 0.001 ? 1 : 0;
         }
 
         $now = date('Y-m-d H:i:s');
         $ins = $db->prepare("
             INSERT INTO client_transactions (
                 company_id, client_id, project_id, user_id, type, category, amount, currency,
-                balance_before, balance_after, description, attachment_path, receipt_id,
+                balance_before, balance_after, paid_from_safe, advance_amount, is_advance,
+                description, attachment_path, receipt_id,
                 safe_transaction_id, transaction_date, created_at
             ) VALUES (
                 :cid, :clid, :pid, :uid, :type, :cat, :amt, :curr,
-                :bb, :ba, :desc, :att, :rid, :stxid, :tdate, :now
+                :bb, :ba, :pfs, :adv, :isa,
+                :desc, :att, :rid, :stxid, :tdate, :now
             )
         ");
         $ins->execute([
@@ -869,6 +950,9 @@ function recordClientTransaction(
             ':curr' => $currency,
             ':bb' => $balanceBefore,
             ':ba' => $balanceAfter,
+            ':pfs' => $paidFromSafe,
+            ':adv' => $advanceAmount,
+            ':isa' => $isAdvance,
             ':desc' => $description,
             ':att' => $attachmentPath,
             ':rid' => $receiptId,
@@ -879,15 +963,16 @@ function recordClientTransaction(
         $txId = (int)$db->lastInsertId();
 
         $updBal = $db->prepare("
-            INSERT INTO client_safe_balances (company_id, client_id, currency, balance, updated_at)
-            VALUES (:cid, :clid, :curr, :ba, :now)
-            ON CONFLICT(client_id, currency) DO UPDATE SET balance = :ba, updated_at = :now
+            INSERT INTO client_safe_balances (company_id, client_id, currency, balance, advance_balance, updated_at)
+            VALUES (:cid, :clid, :curr, :ba, :adva, :now)
+            ON CONFLICT(client_id, currency) DO UPDATE SET balance = :ba, advance_balance = :adva, updated_at = :now
         ");
         $updBal->execute([
             ':cid' => $companyId,
             ':clid' => $clientId,
             ':curr' => $currency,
             ':ba' => $balanceAfter,
+            ':adva' => $advanceAfter,
             ':now' => $now
         ]);
 
@@ -899,6 +984,11 @@ function recordClientTransaction(
             'transaction_id' => $txId,
             'balance_before' => $balanceBefore,
             'balance_after' => $balanceAfter,
+            'advance_before' => $advanceBefore,
+            'advance_after' => $advanceAfter,
+            'paid_from_safe' => $paidFromSafe,
+            'advance_amount' => $advanceAmount,
+            'is_advance' => $isAdvance,
             'currency' => $currency
         ];
     } catch (Exception $e) {

@@ -74,8 +74,9 @@ foreach ($aggStmt->fetchAll() as $agg) {
     }
 }
 
-// Fetch Safe Balances
+// Fetch Safe & Advance Balances
 $balances = getClientSafeBalances($clid);
+$advances = getClientAdvanceBalances($clid);
 
 // Fetch Transactions
 $txSql = "
@@ -156,13 +157,23 @@ echo "\xEF\xBB\xBF"; // UTF-8 BOM for clean Arabic display in Excel
         </tr>
         <tr>
             <td><strong>رصيد خزنة العميل الحالي:</strong></td>
-            <td colspan="5" class="green">
+            <td colspan="2" class="green">
                 <?php
                 $balParts = [];
                 foreach ($balances as $c => $b) {
                     $balParts[] = formatMoney($b, $c);
                 }
                 echo $balParts ? implode('  |  ', $balParts) : '0.00';
+                ?>
+            </td>
+            <td><strong>بند سلفيات العميل (مستحق):</strong></td>
+            <td colspan="2" class="red">
+                <?php
+                $advParts = [];
+                foreach ($advances as $c => $a) {
+                    if ($a > 0.001) $advParts[] = formatMoney($a, $c);
+                }
+                echo $advParts ? implode('  |  ', $advParts) : '0.00';
                 ?>
             </td>
         </tr>
@@ -201,17 +212,19 @@ echo "\xEF\xBB\xBF"; // UTF-8 BOM for clean Arabic display in Excel
 
     <!-- Expenses Table -->
     <table>
-        <tr><td colspan="6" class="section-title">سجل المصروفات والمدفوعات للمصانع والشحن (<?= count($expenses) ?>)</td></tr>
+        <tr><td colspan="8" class="section-title">سجل المصروفات والمدفوعات للمصانع والشحن وسلفيات العميل (<?= count($expenses) ?>)</td></tr>
         <tr>
             <th>#</th>
             <th>التاريخ</th>
             <th>الشغل / المشروع</th>
             <th>البند / الجهة</th>
             <th>التفاصيل / البيان</th>
-            <th>المبلغ والعملة</th>
+            <th>المدفوع من الخزنة</th>
+            <th>بند سلفيات العميل</th>
+            <th>إجمالي المصروف</th>
         </tr>
         <?php if (empty($expenses)): ?>
-            <tr><td colspan="6" style="text-align:center;">لا توجد مصروفات مسجلة</td></tr>
+            <tr><td colspan="8" style="text-align:center;">لا توجد مصروفات مسجلة</td></tr>
         <?php else: ?>
             <?php foreach ($expenses as $idx => $e): ?>
                 <tr>
@@ -220,12 +233,14 @@ echo "\xEF\xBB\xBF"; // UTF-8 BOM for clean Arabic display in Excel
                     <td><?= htmlspecialchars($e['project_title'] ?: 'حساب عام') ?></td>
                     <td><?= htmlspecialchars($e['category']) ?></td>
                     <td><?= htmlspecialchars($e['description'] ?: '-') ?></td>
+                    <td class="num green"><?= formatMoney($e['paid_from_safe'] ?? $e['amount'], $e['currency']) ?></td>
+                    <td class="num red"><?= (float)($e['advance_amount'] ?? 0) > 0 ? formatMoney($e['advance_amount'], $e['currency']) : '-' ?></td>
                     <td class="num red"><?= formatMoney($e['amount'], $e['currency']) ?></td>
                 </tr>
             <?php endforeach; ?>
             <?php foreach ($expTotals as $c => $tot): ?>
                 <tr class="total-row">
-                    <td colspan="5">إجمالي المصروفات بعملة (<?= htmlspecialchars($c) ?>)</td>
+                    <td colspan="7">إجمالي المصروفات بعملة (<?= htmlspecialchars($c) ?>)</td>
                     <td class="num red"><?= formatMoney($tot, $c) ?></td>
                 </tr>
             <?php endforeach; ?>

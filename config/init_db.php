@@ -248,7 +248,7 @@ function ensureDatabaseTablesExist(): void {
         )
     ");
 
-    // Client Multi-Currency Safe Balances
+    // Client Multi-Currency Safe Balances (+ Client Advances / سلفيات العميل)
     $db->exec("
         CREATE TABLE IF NOT EXISTS client_safe_balances (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -256,6 +256,7 @@ function ensureDatabaseTablesExist(): void {
             client_id INTEGER NOT NULL,
             currency VARCHAR(20) NOT NULL,
             balance DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
+            advance_balance DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
             updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             UNIQUE(client_id, currency),
             FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
@@ -263,7 +264,7 @@ function ensureDatabaseTablesExist(): void {
         )
     ");
 
-    // Client Safe Transactions Ledger (Deposits / Transfers & Factory/Shipping Expenses)
+    // Client Safe Transactions Ledger (Deposits / Transfers & Factory/Shipping Expenses + Client Advances)
     $db->exec("
         CREATE TABLE IF NOT EXISTS client_transactions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -277,6 +278,9 @@ function ensureDatabaseTablesExist(): void {
             currency VARCHAR(20) NOT NULL DEFAULT '$',
             balance_before DECIMAL(15, 2) NOT NULL,
             balance_after DECIMAL(15, 2) NOT NULL,
+            paid_from_safe DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
+            advance_amount DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
+            is_advance INTEGER NOT NULL DEFAULT 0,
             description TEXT NULL,
             attachment_path VARCHAR(255) NULL,
             receipt_id INTEGER NULL,
@@ -291,6 +295,26 @@ function ensureDatabaseTablesExist(): void {
             FOREIGN KEY (safe_transaction_id) REFERENCES safe_transactions(id) ON DELETE SET NULL
         )
     ");
+
+    // Auto-migrate: client_safe_balances.advance_balance & client_transactions advance columns
+    try {
+        $csbCols = $db->query("PRAGMA table_info(client_safe_balances)")->fetchAll(PDO::FETCH_COLUMN, 1);
+        if (!empty($csbCols) && !in_array('advance_balance', $csbCols)) {
+            $db->exec("ALTER TABLE client_safe_balances ADD COLUMN advance_balance DECIMAL(15, 2) NOT NULL DEFAULT 0.00;");
+        }
+        $ctCols = $db->query("PRAGMA table_info(client_transactions)")->fetchAll(PDO::FETCH_COLUMN, 1);
+        if (!empty($ctCols)) {
+            if (!in_array('paid_from_safe', $ctCols)) {
+                $db->exec("ALTER TABLE client_transactions ADD COLUMN paid_from_safe DECIMAL(15, 2) NOT NULL DEFAULT 0.00;");
+            }
+            if (!in_array('advance_amount', $ctCols)) {
+                $db->exec("ALTER TABLE client_transactions ADD COLUMN advance_amount DECIMAL(15, 2) NOT NULL DEFAULT 0.00;");
+            }
+            if (!in_array('is_advance', $ctCols)) {
+                $db->exec("ALTER TABLE client_transactions ADD COLUMN is_advance INTEGER NOT NULL DEFAULT 0;");
+            }
+        }
+    } catch (Exception $e) {}
 
     // Auto-migrate: add client_id & project_id on receipts table if missing
     try {

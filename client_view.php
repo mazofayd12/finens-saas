@@ -176,7 +176,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $receiptNum = $recCreated['receipt_number'];
                 }
 
-                recordClientTransaction(
+                $txRes = recordClientTransaction(
                     $activeCompanyId,
                     $clientId,
                     $projectId,
@@ -194,7 +194,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 );
 
                 $db->commit();
-                $msg = "تم إيداع مبلغ " . formatMoney($amount, $txCurrency) . " في خزنة العميل ({$client['name']}) بنجاح!";
+                $msg = "تم إيداع مبلغ " . formatMoney($amount, $txCurrency) . " في حساب العميل ({$client['name']}) بنجاح!";
+                if (!empty($txRes['advance_amount']) && $txRes['advance_amount'] > 0) {
+                    $msg .= " (تم تسوية " . formatMoney($txRes['advance_amount'], $txCurrency) . " من بند سلفيات العميل، وأُضيف الباقي " . formatMoney($txRes['paid_from_safe'], $txCurrency) . " لخزنة العميل).";
+                }
                 if ($receiptNum) {
                     $msg .= " وتم إصدار الفاتورة/الإيصال رقم {$receiptNum}.";
                 }
@@ -256,7 +259,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $safeTxId = $mainRes['transaction_id'];
                 }
 
-                recordClientTransaction(
+                $txRes = recordClientTransaction(
                     $activeCompanyId,
                     $clientId,
                     $projectId,
@@ -268,13 +271,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $txDate,
                     $txCurrency,
                     $attachmentPath,
-                    $allowOverdraft,
+                    true,
                     null,
                     $safeTxId
                 );
 
                 $db->commit();
-                setFlash('success', "تم خصم مصروف بمبلغ " . formatMoney($amount, $txCurrency) . " من خزنة العميل ({$client['name']}) بنجاح!");
+                if (!empty($txRes['advance_amount']) && $txRes['advance_amount'] > 0) {
+                    if ($txRes['paid_from_safe'] > 0) {
+                        $expMsg = "تم تسجيل مصروف بمبلغ " . formatMoney($amount, $txCurrency) . " — خُصم " . formatMoney($txRes['paid_from_safe'], $txCurrency) . " من خزنة العميل، وتم ترحيل الفرق (" . formatMoney($txRes['advance_amount'], $txCurrency) . ") تلقائياً إلى بند سلفيات العميل!";
+                    } else {
+                        $expMsg = "تم تسجيل مصروف بمبلغ " . formatMoney($amount, $txCurrency) . " بالكامل ضمن بند سلفيات العميل (إجمالي السلفيات الآن: " . formatMoney($txRes['advance_after'], $txCurrency) . ").";
+                    }
+                    setFlash('warning', $expMsg);
+                } else {
+                    setFlash('success', "تم خصم مصروف بمبلغ " . formatMoney($amount, $txCurrency) . " من خزنة العميل ({$client['name']}) بنجاح!");
+                }
                 header("Location: client_view.php?id={$clientId}" . ($projectId ? "&project_id={$projectId}" : ""));
                 exit;
             } catch (Exception $e) {
@@ -384,8 +396,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-// Fetch Client Safe Balances
+// Fetch Client Safe Balances & Client Advances ("بند سلفيات العميل")
 $clientBalances = getClientSafeBalances($clientId);
+$clientAdvances = getClientAdvanceBalances($clientId);
 
 // Fetch Projects
 $projStmt = $db->prepare("SELECT * FROM client_projects WHERE client_id = :clid AND company_id = :cid ORDER BY id DESC");
@@ -439,6 +452,8 @@ $txParams = [':clid' => $clientId, ':cid' => $activeCompanyId];
 if (!empty($filterType) && in_array($filterType, ['deposit', 'expense'], true)) {
     $txQuery .= " AND ct.type = :type";
     $txParams[':type'] = $filterType;
+} elseif ($filterType === 'advances') {
+    $txQuery .= " AND ct.is_advance = 1";
 }
 if ($filterProjectId > 0) {
     $txQuery .= " AND ct.project_id = :pid";
@@ -563,40 +578,74 @@ require_once __DIR__ . '/includes/header.php';
         </div>
     </div>
 
-    <!-- Client Safe Vault Balances (Multi-Currency Independent Cards) -->
+    <!-- Client Safe Vault Balances & Advances Band (Multi-Currency Independent Cards) -->
     <div>
         <div class="flex items-center justify-between mb-3">
             <h2 class="text-sm font-black text-slate-800 flex items-center">
                 <i class="fa-solid fa-vault ml-2 text-emerald-600"></i>
-                خزنة العميل الفعلية (متعددة العملات)
+                خزنة العميل الفعلية وبند سلفيات العميل
             </h2>
-            <span class="text-xs text-slate-400 font-medium">صافي ما في خزنة العميل = التحويلات المستلمة - المصروفات</span>
+            <span class="text-xs text-slate-400 font-medium">أي مصروف يتجاوز خزنة العميل يُرحَّل الفرق تلقائياً إلى بند سلفيات العميل</span>
         </div>
+
+        <?php
+        $activeAdvances = array_filter($clientAdvances, fn($a) => $a > 0.001);
+        if (!empty($activeAdvances)):
+        ?>
+            <div class="mb-4 p-4 rounded-2xl bg-gradient-to-r from-amber-50 to-orange-50 border border-amber-300 shadow-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div class="flex items-center gap-3">
+                    <div class="w-11 h-11 rounded-2xl bg-amber-600 text-white flex items-center justify-center text-lg shadow-sm shrink-0">
+                        <i class="fa-solid fa-hand-holding-dollar"></i>
+                    </div>
+                    <div>
+                        <h3 class="font-black text-amber-950 text-sm">بند سلفيات العميل (مبالغ مصروفة بالزيادة ومستحقة السداد)</h3>
+                        <p class="text-[11px] text-amber-800 mt-0.5">تم تغطيتها على حساب الشركة ويتم خصمها تلقائياً عند استلام تحويلات جديدة من العميل.</p>
+                    </div>
+                </div>
+                <div class="flex flex-wrap gap-2">
+                    <?php foreach ($activeAdvances as $aCurr => $aAmt): ?>
+                        <span class="inline-flex items-center px-3 py-1.5 rounded-xl bg-white border border-amber-400 text-rose-700 font-black text-sm dir-ltr shadow-2xs">
+                            <?= formatMoney($aAmt, $aCurr) ?>
+                        </span>
+                    <?php endforeach; ?>
+                </div>
+            </div>
+        <?php endif; ?>
+
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <?php
-            $currenciesToDisplay = array_unique(array_merge(array_keys($clientBalances), array_keys($clientTotalDepositsByCurr), array_keys($clientTotalExpensesByCurr)));
+            $currenciesToDisplay = array_unique(array_merge(array_keys($clientBalances), array_keys($clientAdvances), array_keys($clientTotalDepositsByCurr), array_keys($clientTotalExpensesByCurr)));
             if (empty($currenciesToDisplay)) {
                 $currenciesToDisplay = ['$'];
             }
             foreach ($currenciesToDisplay as $curr):
                 $bal = $clientBalances[$curr] ?? 0.00;
+                $adv = $clientAdvances[$curr] ?? 0.00;
                 $totIn = $clientTotalDepositsByCurr[$curr] ?? 0.00;
                 $totOut = $clientTotalExpensesByCurr[$curr] ?? 0.00;
             ?>
-                <div class="bg-white rounded-2xl p-5 border <?= $bal >= 0 ? 'border-emerald-200' : 'border-rose-300 ring-2 ring-rose-50' ?> shadow-xs flex flex-col justify-between">
+                <div class="bg-white rounded-2xl p-5 border <?= $adv > 0.001 ? 'border-amber-300 ring-2 ring-amber-50' : 'border-emerald-200' ?> shadow-xs flex flex-col justify-between">
                     <div class="flex items-center justify-between mb-2">
                         <span class="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold bg-slate-100 text-slate-700">
                             <?= htmlspecialchars(getCurrencyLabel($curr)) ?> (<?= htmlspecialchars($curr) ?>)
                         </span>
-                        <?php if ($bal < 0): ?>
-                            <span class="text-[10px] font-black bg-rose-100 text-rose-700 px-2 py-0.5 rounded-full">مدين / مكشوف</span>
+                        <?php if ($adv > 0.001): ?>
+                            <span class="text-[10px] font-black bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full">عليه سلفيات</span>
                         <?php else: ?>
                             <span class="text-[10px] font-bold bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-full">متاح بالخزنة</span>
                         <?php endif; ?>
                     </div>
-                    <h3 class="text-2xl font-black dir-ltr text-right <?= $bal >= 0 ? 'text-emerald-600' : 'text-rose-600' ?>">
+                    <h3 class="text-2xl font-black dir-ltr text-right text-emerald-600">
                         <?= formatMoney($bal, $curr) ?>
                     </h3>
+
+                    <?php if ($adv > 0.001): ?>
+                        <div class="mt-2 p-2 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between text-xs">
+                            <span class="font-bold text-amber-900">بند سلفيات العميل:</span>
+                            <span class="font-black text-rose-700 dir-ltr"><?= formatMoney($adv, $curr) ?></span>
+                        </div>
+                    <?php endif; ?>
+
                     <div class="mt-3 pt-2.5 border-t border-slate-100 grid grid-cols-2 gap-2 text-[11px]">
                         <div>
                             <span class="text-slate-400 block">إجمالي المستلم:</span>
@@ -767,6 +816,7 @@ require_once __DIR__ . '/includes/header.php';
                     <option value="">كل الحركات</option>
                     <option value="deposit" <?= $filterType === 'deposit' ? 'selected' : '' ?>>التحويلات والإيداعات فقط</option>
                     <option value="expense" <?= $filterType === 'expense' ? 'selected' : '' ?>>المصروفات فقط</option>
+                    <option value="advances" <?= $filterType === 'advances' ? 'selected' : '' ?>>بند سلفيات العميل فقط</option>
                 </select>
                 <select name="project_id" onchange="this.form.submit()" class="bg-slate-50 border border-slate-300 rounded-xl px-3 py-1.5 font-bold focus:outline-none">
                     <option value="">كل المشاريع / الشغل</option>
@@ -823,6 +873,25 @@ require_once __DIR__ . '/includes/header.php';
 
                         <?php if (!empty($t['description'])): ?>
                             <p class="text-xs text-slate-600 bg-slate-50 p-2 rounded-lg"><?= htmlspecialchars($t['description']) ?></p>
+                        <?php endif; ?>
+
+                        <?php if ((float)($t['advance_amount'] ?? 0) > 0): ?>
+                            <div class="flex flex-wrap gap-1.5 text-[10px]">
+                                <?php if ($isDeposit): ?>
+                                    <span class="bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded-lg font-bold">
+                                        سداد سلفيات العميل: <?= formatMoney($t['advance_amount'], $t['currency']) ?>
+                                    </span>
+                                <?php else: ?>
+                                    <?php if ((float)$t['paid_from_safe'] > 0): ?>
+                                        <span class="bg-slate-100 text-slate-700 border border-slate-200 px-2 py-0.5 rounded-lg font-bold">
+                                            من الخزنة: <?= formatMoney($t['paid_from_safe'], $t['currency']) ?>
+                                        </span>
+                                    <?php endif; ?>
+                                    <span class="bg-amber-100 text-amber-900 border border-amber-300 px-2 py-0.5 rounded-lg font-black">
+                                        بند سلفيات العميل: +<?= formatMoney($t['advance_amount'], $t['currency']) ?>
+                                    </span>
+                                <?php endif; ?>
+                            </div>
                         <?php endif; ?>
 
                         <div class="flex flex-wrap items-center gap-1.5 pt-1">
@@ -910,6 +979,24 @@ require_once __DIR__ . '/includes/header.php';
                                     <span class="font-extrabold text-slate-900 block"><?= htmlspecialchars($t['category']) ?></span>
                                     <?php if (!empty($t['description'])): ?>
                                         <span class="text-[11px] text-slate-500 block mt-0.5"><?= htmlspecialchars($t['description']) ?></span>
+                                    <?php endif; ?>
+                                    <?php if ((float)($t['advance_amount'] ?? 0) > 0): ?>
+                                        <div class="flex flex-wrap gap-1 mt-1.5 text-[10px]">
+                                            <?php if ($isDeposit): ?>
+                                                <span class="bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 rounded-md font-bold">
+                                                    سداد سلفيات: <?= formatMoney($t['advance_amount'], $t['currency']) ?>
+                                                </span>
+                                            <?php else: ?>
+                                                <?php if ((float)$t['paid_from_safe'] > 0): ?>
+                                                    <span class="bg-slate-100 text-slate-700 border border-slate-200 px-2 py-0.5 rounded-md font-bold">
+                                                        من الخزنة: <?= formatMoney($t['paid_from_safe'], $t['currency']) ?>
+                                                    </span>
+                                                <?php endif; ?>
+                                                <span class="bg-amber-100 text-amber-900 border border-amber-300 px-2 py-0.5 rounded-md font-black">
+                                                    بند سلفيات العميل: +<?= formatMoney($t['advance_amount'], $t['currency']) ?>
+                                                </span>
+                                            <?php endif; ?>
+                                        </div>
                                     <?php endif; ?>
                                 </td>
                                 <td class="p-4 whitespace-nowrap font-black text-sm dir-ltr text-right <?= $isDeposit ? 'text-emerald-600' : 'text-rose-600' ?>">
@@ -1277,11 +1364,9 @@ require_once __DIR__ . '/includes/header.php';
             </div>
 
             <div class="space-y-2 pt-1">
-                <div class="flex items-center space-x-2 space-x-reverse p-2.5 rounded-xl bg-amber-50 border border-amber-200">
-                    <input type="checkbox" id="exp_allow_overdraft" name="allow_overdraft" value="1" checked class="rounded text-amber-600 w-4 h-4">
-                    <label for="exp_allow_overdraft" class="text-xs font-bold text-amber-900 cursor-pointer">
-                        السماح بالصرف المكشوف (يُسجَّل كعجز/مديونية على العميل إذا قلّ رصيد خزنته)
-                    </label>
+                <div class="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-bold text-amber-900 flex items-start gap-2">
+                    <i class="fa-solid fa-circle-info text-amber-600 mt-0.5"></i>
+                    <span>لن يتم رفض المصروف إذا لم يكفِ رصيد خزنة العميل — يُخصم المتاح في الخزنة ويُرحَّل الفرق تلقائياً إلى <strong>بند سلفيات العميل</strong>.</span>
                 </div>
                 <?php if (hasModule('treasury')): ?>
                 <div class="flex items-center space-x-2 space-x-reverse px-2">

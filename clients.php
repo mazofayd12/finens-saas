@@ -141,12 +141,16 @@ $stmt = $db->prepare($sql);
 $stmt->execute($params);
 $clients = $stmt->fetchAll();
 
-// Preload balances, projects, and summary per client cleanly without N+1 bottlenecks
+// Preload balances, advances, projects, and summary per client cleanly without N+1 bottlenecks
 $clientBalancesMap = [];
-$balStmt = $db->prepare("SELECT client_id, currency, balance FROM client_safe_balances WHERE company_id = :cid");
+$clientAdvancesMap = [];
+$balStmt = $db->prepare("SELECT client_id, currency, balance, advance_balance FROM client_safe_balances WHERE company_id = :cid");
 $balStmt->execute([':cid' => $activeCompanyId]);
 foreach ($balStmt->fetchAll() as $bRow) {
     $clientBalancesMap[(int)$bRow['client_id']][$bRow['currency']] = (float)$bRow['balance'];
+    if ((float)$bRow['advance_balance'] > 0.001) {
+        $clientAdvancesMap[(int)$bRow['client_id']][$bRow['currency']] = (float)$bRow['advance_balance'];
+    }
 }
 
 $clientProjectsMap = [];
@@ -185,6 +189,7 @@ foreach ($txAggStmt->fetchAll() as $row) {
 // Aggregate company-wide client metrics
 $totalClientsCount = count($clients);
 $totalSafeBalancesByCurr = [];
+$totalAdvancesByCurr = [];
 $totalRemainingByCurr = [];
 $openProjectsCount = 0;
 
@@ -192,6 +197,9 @@ foreach ($clients as $c) {
     $clid = (int)$c['id'];
     foreach (($clientBalancesMap[$clid] ?? []) as $curr => $bal) {
         $totalSafeBalancesByCurr[$curr] = ($totalSafeBalancesByCurr[$curr] ?? 0.0) + $bal;
+    }
+    foreach (($clientAdvancesMap[$clid] ?? []) as $curr => $adv) {
+        $totalAdvancesByCurr[$curr] = ($totalAdvancesByCurr[$curr] ?? 0.0) + $adv;
     }
     foreach (($clientProjectsMap[$clid] ?? []) as $proj) {
         if ($proj['status'] === 'active' || $proj['status'] === 'pending') {
@@ -280,20 +288,20 @@ require_once __DIR__ . '/includes/header.php';
 
         <div class="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-xs flex items-center justify-between">
             <div class="min-w-0 flex-1">
-                <p class="text-xs font-bold text-slate-500">مبالغ متبقية للتحصيل</p>
+                <p class="text-xs font-bold text-slate-500">بند سلفيات العملاء (مستحق)</p>
                 <div class="mt-1.5 flex flex-wrap gap-1.5">
-                    <?php if (empty($totalRemainingByCurr)): ?>
-                        <span class="text-sm font-black text-slate-400">لا توجد مستحقات معلقة</span>
+                    <?php if (empty($totalAdvancesByCurr)): ?>
+                        <span class="text-sm font-black text-slate-400">0.00 (لا توجد سلفيات)</span>
                     <?php else: ?>
-                        <?php foreach ($totalRemainingByCurr as $c => $rem): ?>
-                            <span class="text-xs font-black px-2 py-0.5 rounded-lg bg-orange-50 text-orange-700 border border-orange-200 dir-ltr">
-                                <?= formatMoney($rem, $c) ?>
+                        <?php foreach ($totalAdvancesByCurr as $c => $adv): ?>
+                            <span class="text-xs font-black px-2 py-0.5 rounded-lg bg-amber-100 text-rose-700 border border-amber-300 dir-ltr">
+                                <?= formatMoney($adv, $c) ?>
                             </span>
                         <?php endforeach; ?>
                     <?php endif; ?>
                 </div>
             </div>
-            <div class="w-12 h-12 rounded-xl bg-orange-50 text-orange-600 flex items-center justify-center text-xl shrink-0 mr-2">
+            <div class="w-12 h-12 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center text-xl shrink-0 mr-2">
                 <i class="fa-solid fa-hand-holding-dollar"></i>
             </div>
         </div>
@@ -398,13 +406,22 @@ require_once __DIR__ . '/includes/header.php';
                                     <span class="text-xs font-bold text-slate-400">0.00 (لم يتم إيداع مبالغ بعد)</span>
                                 <?php else: ?>
                                     <?php foreach ($cBalances as $curr => $bal): ?>
-                                        <span class="inline-flex items-center px-2.5 py-1 rounded-xl text-xs font-black border dir-ltr <?= $bal >= 0 ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200' ?>">
+                                        <span class="inline-flex items-center px-2.5 py-1 rounded-xl text-xs font-black border dir-ltr bg-emerald-50 text-emerald-700 border-emerald-200">
                                             <?= formatMoney($bal, $curr) ?>
-                                            <?= $bal < 0 ? ' (مدين)' : '' ?>
                                         </span>
                                     <?php endforeach; ?>
                                 <?php endif; ?>
                             </div>
+                            <?php if (!empty($clientAdvancesMap[$clid])): ?>
+                                <div class="mt-2 pt-2 border-t border-slate-200/70 flex flex-wrap items-center gap-1.5">
+                                    <span class="text-[10px] font-black text-amber-800">بند سلفيات العميل:</span>
+                                    <?php foreach ($clientAdvancesMap[$clid] as $aCurr => $aVal): ?>
+                                        <span class="inline-flex items-center px-2 py-0.5 rounded-lg text-[11px] font-black bg-amber-100 text-rose-700 border border-amber-300 dir-ltr">
+                                            <?= formatMoney($aVal, $aCurr) ?>
+                                        </span>
+                                    <?php endforeach; ?>
+                                </div>
+                            <?php endif; ?>
                         </div>
 
                         <!-- Projects Preview & Remaining Due -->
