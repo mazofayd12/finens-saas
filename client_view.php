@@ -42,28 +42,63 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     // 1. Add Project / Container / Work Order
     if ($action === 'create_project') {
         $title = trim($_POST['title'] ?? '');
+        $subClient = trim($_POST['sub_client'] ?? '');
         $description = trim($_POST['description'] ?? '');
-        $agreedAmount = (float)($_POST['agreed_amount'] ?? 0);
+        $orderCost = max(0.0, (float)($_POST['order_cost'] ?? 0));
+        $shippingCost = max(0.0, (float)($_POST['shipping_cost'] ?? 0));
+        $docsCost = max(0.0, (float)($_POST['docs_cost'] ?? 0));
+        $saberCost = max(0.0, (float)($_POST['saber_cost'] ?? 0));
+        $agreedAmount = max(0.0, (float)($_POST['agreed_amount'] ?? 0));
+        $breakdownSum = $orderCost + $shippingCost + $docsCost + $saberCost;
+        if ($breakdownSum > 0.001) {
+            $agreedAmount = $breakdownSum;
+        } elseif ($agreedAmount > 0.001) {
+            $orderCost = $agreedAmount;
+        }
         $projCurrency = trim($_POST['currency'] ?? '$');
         $status = trim($_POST['status'] ?? 'active');
+        $shippingStatus = trim($_POST['shipping_status'] ?? 'Pending');
+        $docsStatus = trim($_POST['docs_status'] ?? 'Pending');
         $startDate = trim($_POST['start_date'] ?? date('Y-m-d'));
+        $shippingDate = trim($_POST['shipping_date'] ?? '') ?: null;
+        $containerBl = trim($_POST['container_bl'] ?? '') ?: null;
+        $arrivalDate = trim($_POST['arrival_date'] ?? '') ?: null;
 
         if (empty($title)) {
             setFlash('error', 'يرجى إدخال اسم الشغل / المشروع / الشحنة.');
         } else {
             $ins = $db->prepare("
-                INSERT INTO client_projects (company_id, client_id, title, description, agreed_amount, currency, status, start_date, created_at)
-                VALUES (:cid, :clid, :title, :desc, :amt, :curr, :st, :sdate, :now)
+                INSERT INTO client_projects (
+                    company_id, client_id, title, sub_client, description,
+                    order_cost, shipping_cost, docs_cost, saber_cost, agreed_amount,
+                    currency, status, shipping_status, docs_status,
+                    start_date, shipping_date, container_bl, arrival_date, created_at
+                ) VALUES (
+                    :cid, :clid, :title, :subc, :desc,
+                    :ocost, :scost, :dcost, :sbcost, :amt,
+                    :curr, :st, :sst, :dst,
+                    :sdate, :shdate, :cbl, :adate, :now
+                )
             ");
             $ins->execute([
                 ':cid' => $activeCompanyId,
                 ':clid' => $clientId,
                 ':title' => $title,
+                ':subc' => $subClient ?: null,
                 ':desc' => $description,
-                ':amt' => max(0, $agreedAmount),
+                ':ocost' => $orderCost,
+                ':scost' => $shippingCost,
+                ':dcost' => $docsCost,
+                ':sbcost' => $saberCost,
+                ':amt' => $agreedAmount,
                 ':curr' => $projCurrency ?: '$',
                 ':st' => $status,
+                ':sst' => $shippingStatus ?: 'Pending',
+                ':dst' => $docsStatus ?: 'Pending',
                 ':sdate' => $startDate ?: date('Y-m-d'),
+                ':shdate' => $shippingDate,
+                ':cbl' => $containerBl,
+                ':adate' => $arrivalDate,
                 ':now' => date('Y-m-d H:i:s')
             ]);
             setFlash('success', "تم إضافة الشغل/المشروع ({$title}) لحساب العميل بنجاح!");
@@ -76,25 +111,55 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     elseif ($action === 'update_project') {
         $projId = (int)($_POST['project_id'] ?? 0);
         $title = trim($_POST['title'] ?? '');
+        $subClient = trim($_POST['sub_client'] ?? '');
         $description = trim($_POST['description'] ?? '');
-        $agreedAmount = (float)($_POST['agreed_amount'] ?? 0);
+        $orderCost = max(0.0, (float)($_POST['order_cost'] ?? 0));
+        $shippingCost = max(0.0, (float)($_POST['shipping_cost'] ?? 0));
+        $docsCost = max(0.0, (float)($_POST['docs_cost'] ?? 0));
+        $saberCost = max(0.0, (float)($_POST['saber_cost'] ?? 0));
+        $agreedAmount = max(0.0, (float)($_POST['agreed_amount'] ?? 0));
+        $breakdownSum = $orderCost + $shippingCost + $docsCost + $saberCost;
+        if ($breakdownSum > 0.001) {
+            $agreedAmount = $breakdownSum;
+        } elseif ($agreedAmount > 0.001) {
+            $orderCost = $agreedAmount;
+        }
         $projCurrency = trim($_POST['currency'] ?? '$');
         $status = trim($_POST['status'] ?? 'active');
+        $shippingStatus = trim($_POST['shipping_status'] ?? 'Pending');
+        $docsStatus = trim($_POST['docs_status'] ?? 'Pending');
         $startDate = trim($_POST['start_date'] ?? date('Y-m-d'));
+        $shippingDate = trim($_POST['shipping_date'] ?? '') ?: null;
+        $containerBl = trim($_POST['container_bl'] ?? '') ?: null;
+        $arrivalDate = trim($_POST['arrival_date'] ?? '') ?: null;
 
         if ($projId > 0 && !empty($title)) {
             $upd = $db->prepare("
                 UPDATE client_projects
-                SET title = :title, description = :desc, agreed_amount = :amt, currency = :curr, status = :st, start_date = :sdate
+                SET title = :title, sub_client = :subc, description = :desc,
+                    order_cost = :ocost, shipping_cost = :scost, docs_cost = :dcost, saber_cost = :sbcost,
+                    agreed_amount = :amt, currency = :curr, status = :st,
+                    shipping_status = :sst, docs_status = :dst,
+                    start_date = :sdate, shipping_date = :shdate, container_bl = :cbl, arrival_date = :adate
                 WHERE id = :pid AND client_id = :clid AND company_id = :cid
             ");
             $upd->execute([
                 ':title' => $title,
+                ':subc' => $subClient ?: null,
                 ':desc' => $description,
-                ':amt' => max(0, $agreedAmount),
+                ':ocost' => $orderCost,
+                ':scost' => $shippingCost,
+                ':dcost' => $docsCost,
+                ':sbcost' => $saberCost,
+                ':amt' => $agreedAmount,
                 ':curr' => $projCurrency ?: '$',
                 ':st' => $status,
+                ':sst' => $shippingStatus ?: 'Pending',
+                ':dst' => $docsStatus ?: 'Pending',
                 ':sdate' => $startDate ?: date('Y-m-d'),
+                ':shdate' => $shippingDate,
+                ':cbl' => $containerBl,
+                ':adate' => $arrivalDate,
                 ':pid' => $projId,
                 ':clid' => $clientId,
                 ':cid' => $activeCompanyId
@@ -105,12 +170,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 
-    // 3. Deposit / Client Transfer into Client's Safe (+ optional QR Receipt + attachment + optional main safe sync)
+    // 3. Deposit / Client Transfer into Client's Safe (+ optional QR Receipt + attachment)
     elseif ($action === 'client_deposit') {
         $amount = (float)($_POST['amount'] ?? 0);
         $txCurrency = trim($_POST['currency'] ?? '$');
         $projectId = !empty($_POST['project_id']) ? (int)$_POST['project_id'] : null;
         $category = trim($_POST['category'] ?? 'تحويل / دفعة من العميل');
+        $subClient = trim($_POST['sub_client'] ?? '');
+        $referenceNo = trim($_POST['reference_no'] ?? '');
         $paymentMethod = trim($_POST['payment_method'] ?? 'تحويل بنكي');
         $description = trim($_POST['description'] ?? '');
         $txDate = trim($_POST['transaction_date'] ?? date('Y-m-d'));
@@ -173,7 +240,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $attachmentPath,
                     true,
                     $receiptId,
-                    $safeTxId
+                    $safeTxId,
+                    $subClient,
+                    $referenceNo
                 );
 
                 $db->commit();
@@ -1030,49 +1099,105 @@ require_once __DIR__ . '/includes/header.php';
 <!-- MODAL 1: ADD PROJECT / JOB -->
 <div id="add-project-modal" class="modal-container fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto">
     <div class="modal-backdrop fixed inset-0"></div>
-    <div class="relative bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 modal-animate-enter z-10 border border-slate-100">
+    <div class="relative bg-white rounded-3xl shadow-2xl max-w-xl w-full p-6 modal-animate-enter z-10 border border-slate-100 my-auto max-h-[92vh] overflow-y-auto">
         <div class="flex items-center justify-between pb-3 border-b border-slate-100 mb-4">
-            <h3 class="font-black text-slate-800 text-lg">إضافة شغل / حاوية / مشروع للعميل</h3>
+            <h3 class="font-black text-slate-800 text-lg">إضافة شغل / طلبية / حاوية للعميل</h3>
             <button onclick="closeModal('add-project-modal')" class="text-slate-400 hover:text-slate-600 text-lg"><i class="fa-solid fa-xmark"></i></button>
         </div>
 
-        <form action="client_view.php?id=<?= $clientId ?>" method="POST" class="space-y-4">
+        <form action="client_view.php?id=<?= $clientId ?>" method="POST" class="space-y-3.5">
             <?= getCSRFInput() ?>
             <input type="hidden" name="action" value="create_project">
             <input type="hidden" name="client_id" value="<?= $clientId ?>">
 
-            <div>
-                <label class="block text-xs font-bold text-slate-700 mb-1">اسم الشغل / المشروع / الشحنة <span class="text-red-500">*</span></label>
-                <input type="text" name="title" required placeholder="مثال: شحن حاوية 40 قدم / بضاعة مصنع..." class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs focus:bg-white focus:ring-2 focus:ring-indigo-500 focus:outline-none">
-            </div>
-
-            <div class="grid grid-cols-2 gap-3">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                    <label class="block text-xs font-bold text-slate-700 mb-1">قيمة الشغل المتفق عليها</label>
-                    <input type="number" step="0.01" min="0" name="agreed_amount" value="0.00" placeholder="4000" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold focus:bg-white focus:outline-none">
+                    <label class="block text-xs font-bold text-slate-700 mb-1">اسم الطلبية / الشغل <span class="text-red-500">*</span></label>
+                    <input type="text" name="title" required placeholder="مثال: فيتنج الوسام / حاوية 40 قدم..." class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs focus:bg-white focus:ring-2 focus:ring-indigo-500 focus:outline-none">
                 </div>
                 <div>
-                    <label class="block text-xs font-bold text-slate-700 mb-1">العملة</label>
-                    <select name="currency" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-2 text-xs font-bold focus:bg-white focus:outline-none">
-                        <?php foreach (getSupportedCurrencies() as $cCode => $cLabel): ?>
-                            <option value="<?= $cCode ?>" <?= $cCode === '$' ? 'selected' : '' ?>><?= htmlspecialchars($cLabel) ?> (<?= htmlspecialchars($cCode) ?>)</option>
-                        <?php endforeach; ?>
-                    </select>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">اسم العميل / الشركة الفرعية (اختياري)</label>
+                    <input type="text" name="sub_client" placeholder="مثال: الوسام، مدخلات، العسيري..." class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs focus:bg-white focus:outline-none">
                 </div>
             </div>
 
-            <div class="grid grid-cols-2 gap-3">
+            <div class="p-3 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-2.5">
+                <p class="text-[11px] font-black text-slate-700">تفصيل تكلفة الطلبية (اختياري — يُجمع تلقائياً في الإجمالي)</p>
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div>
+                        <label class="block text-[10px] font-bold text-slate-600 mb-1">قيمة الطلبية</label>
+                        <input type="number" step="0.01" min="0" name="order_cost" value="0" oninput="syncProjectTotal('add')" id="add_order_cost" class="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-bold">
+                    </div>
+                    <div>
+                        <label class="block text-[10px] font-bold text-slate-600 mb-1">الشحن</label>
+                        <input type="number" step="0.01" min="0" name="shipping_cost" value="0" oninput="syncProjectTotal('add')" id="add_shipping_cost" class="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-bold">
+                    </div>
+                    <div>
+                        <label class="block text-[10px] font-bold text-slate-600 mb-1">المستندات</label>
+                        <input type="number" step="0.01" min="0" name="docs_cost" value="0" oninput="syncProjectTotal('add')" id="add_docs_cost" class="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-bold">
+                    </div>
+                    <div>
+                        <label class="block text-[10px] font-bold text-slate-600 mb-1">سابر</label>
+                        <input type="number" step="0.01" min="0" name="saber_cost" value="0" oninput="syncProjectTotal('add')" id="add_saber_cost" class="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-bold">
+                    </div>
+                </div>
+                <div class="grid grid-cols-2 gap-3 pt-1">
+                    <div>
+                        <label class="block text-xs font-bold text-slate-700 mb-1">إجمالي الطلبية المتفق عليه</label>
+                        <input type="number" step="0.01" min="0" name="agreed_amount" id="add_agreed_amount" value="0.00" placeholder="4000" class="w-full bg-white border border-indigo-300 rounded-xl px-3 py-2 text-xs font-black text-indigo-700 focus:outline-none">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-slate-700 mb-1">العملة</label>
+                        <select name="currency" class="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-2 text-xs font-bold focus:outline-none">
+                            <?php foreach (getSupportedCurrencies() as $cCode => $cLabel): ?>
+                                <option value="<?= $cCode ?>" <?= $cCode === '$' ? 'selected' : '' ?>><?= htmlspecialchars($cLabel) ?> (<?= htmlspecialchars($cCode) ?>)</option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <div>
-                    <label class="block text-xs font-bold text-slate-700 mb-1">حالة الشغل</label>
-                    <select name="status" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold focus:bg-white focus:outline-none">
-                        <option value="active">قيد التنفيذ</option>
-                        <option value="pending">بانتظار الدفع</option>
-                        <option value="completed">مكتمل</option>
+                    <label class="block text-[11px] font-bold text-slate-700 mb-1">حالة الطلبية</label>
+                    <select name="status" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-2 text-xs font-bold focus:bg-white focus:outline-none">
+                        <option value="active">قيد التنفيذ (Open)</option>
+                        <option value="pending">بانتظار الدفع (Pending)</option>
+                        <option value="completed">مكتمل (Done)</option>
                     </select>
                 </div>
                 <div>
-                    <label class="block text-xs font-bold text-slate-700 mb-1">تاريخ البدء</label>
-                    <input type="date" name="start_date" value="<?= date('Y-m-d') ?>" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs focus:bg-white focus:outline-none">
+                    <label class="block text-[11px] font-bold text-slate-700 mb-1">هل تم الشحن؟</label>
+                    <select name="shipping_status" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-2 text-xs font-bold focus:bg-white focus:outline-none">
+                        <option value="Pending">Pending</option>
+                        <option value="Done">Done</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold text-slate-700 mb-1">حالة المستندات</label>
+                    <select name="docs_status" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-2 text-xs font-bold focus:bg-white focus:outline-none">
+                        <option value="Pending">Pending</option>
+                        <option value="Done">Done</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold text-slate-700 mb-1">تاريخ البدء</label>
+                    <input type="date" name="start_date" value="<?= date('Y-m-d') ?>" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-2 text-xs focus:bg-white focus:outline-none">
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                    <label class="block text-[11px] font-bold text-slate-700 mb-1">تاريخ الشحن</label>
+                    <input type="date" name="shipping_date" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-2 text-xs focus:bg-white focus:outline-none">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold text-slate-700 mb-1">رقم الحاوية / البوليصة</label>
+                    <input type="text" name="container_bl" placeholder="B/L or Container #" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-2 text-xs focus:bg-white focus:outline-none">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold text-slate-700 mb-1">تاريخ الوصول</label>
+                    <input type="date" name="arrival_date" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-2 text-xs focus:bg-white focus:outline-none">
                 </div>
             </div>
 
@@ -1092,42 +1217,69 @@ require_once __DIR__ . '/includes/header.php';
 <!-- MODAL 2: EDIT PROJECT -->
 <div id="edit-project-modal" class="modal-container fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto">
     <div class="modal-backdrop fixed inset-0"></div>
-    <div class="relative bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 modal-animate-enter z-10 border border-slate-100">
+    <div class="relative bg-white rounded-3xl shadow-2xl max-w-xl w-full p-6 modal-animate-enter z-10 border border-slate-100 my-auto max-h-[92vh] overflow-y-auto">
         <div class="flex items-center justify-between pb-3 border-b border-slate-100 mb-4">
-            <h3 class="font-black text-slate-800 text-lg">تعديل بيانات الشغل / المشروع</h3>
+            <h3 class="font-black text-slate-800 text-lg">تعديل بيانات الشغل / الطلبية</h3>
             <button onclick="closeModal('edit-project-modal')" class="text-slate-400 hover:text-slate-600 text-lg"><i class="fa-solid fa-xmark"></i></button>
         </div>
 
-        <form action="client_view.php?id=<?= $clientId ?>" method="POST" class="space-y-4">
+        <form action="client_view.php?id=<?= $clientId ?>" method="POST" class="space-y-3.5">
             <?= getCSRFInput() ?>
             <input type="hidden" name="action" value="update_project">
             <input type="hidden" name="client_id" value="<?= $clientId ?>">
             <input type="hidden" name="project_id" id="edit_proj_id">
 
-            <div>
-                <label class="block text-xs font-bold text-slate-700 mb-1">اسم الشغل / المشروع <span class="text-red-500">*</span></label>
-                <input type="text" name="title" id="edit_proj_title" required class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs focus:bg-white focus:outline-none">
-            </div>
-
-            <div class="grid grid-cols-2 gap-3">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                    <label class="block text-xs font-bold text-slate-700 mb-1">القيمة المتفق عليها</label>
-                    <input type="number" step="0.01" min="0" name="agreed_amount" id="edit_proj_amount" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold focus:bg-white focus:outline-none">
+                    <label class="block text-xs font-bold text-slate-700 mb-1">اسم الطلبية / المشروع <span class="text-red-500">*</span></label>
+                    <input type="text" name="title" id="edit_proj_title" required class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs focus:bg-white focus:outline-none">
                 </div>
                 <div>
-                    <label class="block text-xs font-bold text-slate-700 mb-1">العملة</label>
-                    <select name="currency" id="edit_proj_currency" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-2 text-xs font-bold focus:bg-white focus:outline-none">
-                        <?php foreach (getSupportedCurrencies() as $cCode => $cLabel): ?>
-                            <option value="<?= $cCode ?>"><?= htmlspecialchars($cLabel) ?> (<?= htmlspecialchars($cCode) ?>)</option>
-                        <?php endforeach; ?>
-                    </select>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">اسم العميل / الشركة الفرعية</label>
+                    <input type="text" name="sub_client" id="edit_proj_sub_client" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs focus:bg-white focus:outline-none">
                 </div>
             </div>
 
-            <div class="grid grid-cols-2 gap-3">
+            <div class="p-3 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-2.5">
+                <p class="text-[11px] font-black text-slate-700">تفصيل تكلفة الطلبية</p>
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div>
+                        <label class="block text-[10px] font-bold text-slate-600 mb-1">قيمة الطلبية</label>
+                        <input type="number" step="0.01" min="0" name="order_cost" id="edit_order_cost" oninput="syncProjectTotal('edit')" class="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-bold">
+                    </div>
+                    <div>
+                        <label class="block text-[10px] font-bold text-slate-600 mb-1">الشحن</label>
+                        <input type="number" step="0.01" min="0" name="shipping_cost" id="edit_shipping_cost" oninput="syncProjectTotal('edit')" class="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-bold">
+                    </div>
+                    <div>
+                        <label class="block text-[10px] font-bold text-slate-600 mb-1">المستندات</label>
+                        <input type="number" step="0.01" min="0" name="docs_cost" id="edit_docs_cost" oninput="syncProjectTotal('edit')" class="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-bold">
+                    </div>
+                    <div>
+                        <label class="block text-[10px] font-bold text-slate-600 mb-1">سابر</label>
+                        <input type="number" step="0.01" min="0" name="saber_cost" id="edit_saber_cost" oninput="syncProjectTotal('edit')" class="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-bold">
+                    </div>
+                </div>
+                <div class="grid grid-cols-2 gap-3 pt-1">
+                    <div>
+                        <label class="block text-xs font-bold text-slate-700 mb-1">إجمالي الطلبية</label>
+                        <input type="number" step="0.01" min="0" name="agreed_amount" id="edit_proj_amount" class="w-full bg-white border border-indigo-300 rounded-xl px-3 py-2 text-xs font-black text-indigo-700 focus:outline-none">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-slate-700 mb-1">العملة</label>
+                        <select name="currency" id="edit_proj_currency" class="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-2 text-xs font-bold focus:outline-none">
+                            <?php foreach (getSupportedCurrencies() as $cCode => $cLabel): ?>
+                                <option value="<?= $cCode ?>"><?= htmlspecialchars($cLabel) ?> (<?= htmlspecialchars($cCode) ?>)</option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                 <div>
-                    <label class="block text-xs font-bold text-slate-700 mb-1">الحالة</label>
-                    <select name="status" id="edit_proj_status" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold focus:bg-white focus:outline-none">
+                    <label class="block text-[11px] font-bold text-slate-700 mb-1">الحالة</label>
+                    <select name="status" id="edit_proj_status" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-2 text-xs font-bold focus:bg-white focus:outline-none">
                         <option value="active">قيد التنفيذ</option>
                         <option value="pending">بانتظار الدفع</option>
                         <option value="completed">مكتمل</option>
@@ -1135,8 +1287,37 @@ require_once __DIR__ . '/includes/header.php';
                     </select>
                 </div>
                 <div>
-                    <label class="block text-xs font-bold text-slate-700 mb-1">تاريخ البدء</label>
-                    <input type="date" name="start_date" id="edit_proj_date" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs focus:bg-white focus:outline-none">
+                    <label class="block text-[11px] font-bold text-slate-700 mb-1">هل تم الشحن؟</label>
+                    <select name="shipping_status" id="edit_proj_shipping_status" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-2 text-xs font-bold focus:bg-white focus:outline-none">
+                        <option value="Pending">Pending</option>
+                        <option value="Done">Done</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold text-slate-700 mb-1">حالة المستندات</label>
+                    <select name="docs_status" id="edit_proj_docs_status" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-2 text-xs font-bold focus:bg-white focus:outline-none">
+                        <option value="Pending">Pending</option>
+                        <option value="Done">Done</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold text-slate-700 mb-1">تاريخ البدء</label>
+                    <input type="date" name="start_date" id="edit_proj_date" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-2 text-xs focus:bg-white focus:outline-none">
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                    <label class="block text-[11px] font-bold text-slate-700 mb-1">تاريخ الشحن</label>
+                    <input type="date" name="shipping_date" id="edit_proj_shipping_date" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-2 text-xs focus:bg-white focus:outline-none">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold text-slate-700 mb-1">رقم الحاوية / البوليصة</label>
+                    <input type="text" name="container_bl" id="edit_proj_container_bl" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-2 text-xs focus:bg-white focus:outline-none">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold text-slate-700 mb-1">تاريخ الوصول</label>
+                    <input type="date" name="arrival_date" id="edit_proj_arrival_date" class="w-full bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-2 text-xs focus:bg-white focus:outline-none">
                 </div>
             </div>
 
@@ -1217,6 +1398,17 @@ require_once __DIR__ . '/includes/header.php';
                 <div>
                     <label class="block text-xs font-bold text-slate-700 mb-1">تاريخ التحويل</label>
                     <input type="date" name="transaction_date" value="<?= date('Y-m-d') ?>" required class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs focus:bg-white focus:outline-none">
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">اسم العميل / الشركة الفرعية (اختياري)</label>
+                    <input type="text" name="sub_client" placeholder="مثال: الوسام، مدخلات، العسيري..." class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs focus:bg-white focus:outline-none">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">رقم المرجع / الحوالة (اختياري)</label>
+                    <input type="text" name="reference_no" placeholder="رقم المرجع البنكي..." class="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs focus:bg-white focus:outline-none">
                 </div>
             </div>
 
@@ -1401,13 +1593,36 @@ function openExpenseModal(projId = '', curr = '$') {
     openModal('client-expense-modal');
 }
 
+function syncProjectTotal(prefix) {
+    const o = parseFloat(document.getElementById(prefix + '_order_cost')?.value || 0) || 0;
+    const s = parseFloat(document.getElementById(prefix + '_shipping_cost')?.value || 0) || 0;
+    const d = parseFloat(document.getElementById(prefix + '_docs_cost')?.value || 0) || 0;
+    const sb = parseFloat(document.getElementById(prefix + '_saber_cost')?.value || 0) || 0;
+    const sum = o + s + d + sb;
+    const targetId = prefix === 'add' ? 'add_agreed_amount' : 'edit_proj_amount';
+    const el = document.getElementById(targetId);
+    if (el && sum > 0) {
+        el.value = sum.toFixed(2);
+    }
+}
+
 function openEditProjectModal(p) {
     document.getElementById('edit_proj_id').value = p.id;
     document.getElementById('edit_proj_title').value = p.title || '';
+    document.getElementById('edit_proj_sub_client').value = p.sub_client || '';
+    document.getElementById('edit_order_cost').value = p.order_cost || '0';
+    document.getElementById('edit_shipping_cost').value = p.shipping_cost || '0';
+    document.getElementById('edit_docs_cost').value = p.docs_cost || '0';
+    document.getElementById('edit_saber_cost').value = p.saber_cost || '0';
     document.getElementById('edit_proj_amount').value = p.agreed_amount || '0';
     document.getElementById('edit_proj_currency').value = p.currency || '$';
     document.getElementById('edit_proj_status').value = p.status || 'active';
+    document.getElementById('edit_proj_shipping_status').value = p.shipping_status || 'Pending';
+    document.getElementById('edit_proj_docs_status').value = p.docs_status || 'Pending';
     document.getElementById('edit_proj_date').value = p.start_date || '';
+    document.getElementById('edit_proj_shipping_date').value = p.shipping_date || '';
+    document.getElementById('edit_proj_container_bl').value = p.container_bl || '';
+    document.getElementById('edit_proj_arrival_date').value = p.arrival_date || '';
     document.getElementById('edit_proj_desc').value = p.description || '';
     openModal('edit-project-modal');
 }

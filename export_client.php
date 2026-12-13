@@ -51,7 +51,7 @@ if ($projectId > 0) {
     $pSql .= " AND id = :pid";
     $pParams[':pid'] = $projectId;
 }
-$pSql .= " ORDER BY id DESC";
+$pSql .= " ORDER BY id ASC";
 $pStmt = $db->prepare($pSql);
 $pStmt->execute($pParams);
 $projects = $pStmt->fetchAll();
@@ -80,7 +80,7 @@ $advances = getClientAdvanceBalances($clid);
 
 // Fetch Transactions
 $txSql = "
-    SELECT ct.*, cp.title as project_title, r.receipt_number
+    SELECT ct.*, cp.title as project_title, cp.sub_client as project_sub_client, r.receipt_number, r.qr_token as receipt_qr_token
     FROM client_transactions ct
     LEFT JOIN client_projects cp ON ct.project_id = cp.id
     LEFT JOIN receipts r ON ct.receipt_id = r.id
@@ -109,7 +109,43 @@ foreach ($deposits as $d) {
     $depTotals[$d['currency']] = ($depTotals[$d['currency']] ?? 0.0) + (float)$d['amount'];
 }
 
-$safeNameSlug = preg_replace('/[^\p{L}\p{N}_-]+/u', '_', $client['name']);
+$safeNameSlug = preg_replace('/[^\p{L}\p{N}_-]+/u', '_', $client['name']) ?: ('client_' . $clid);
+$format = strtolower(trim($_GET['format'] ?? 'xlsx'));
+
+// Output genuine OOXML .xlsx workbook matching Account Control design by default
+if ($format !== 'xls') {
+    require_once __DIR__ . '/includes/xlsx_export.php';
+    $xlsxFilename = ($scope === 'expenses' ? 'Expenses_' : 'Account_Control_') . $safeNameSlug . '_' . date('Y-m-d') . '.xlsx';
+    $arabicDisplayName = ($scope === 'expenses' ? 'مصاريف_' : 'كشف_حساب_') . $safeNameSlug . '_' . date('Y-m-d') . '.xlsx';
+    $tmpXlsx = tempnam(sys_get_temp_dir(), 'fin_xlsx_');
+    try {
+        generateClientAccountControlXlsx(
+            $client,
+            $projects,
+            $projStats,
+            $balances,
+            $advances,
+            $deposits,
+            $expenses,
+            $scope,
+            $tmpXlsx
+        );
+        while (ob_get_level() > 0) {
+            ob_end_clean();
+        }
+        header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        header('Content-Disposition: attachment; filename="' . $xlsxFilename . '"; filename*=UTF-8\'\'' . rawurlencode($arabicDisplayName));
+        header('Content-Length: ' . filesize($tmpXlsx));
+        header('Cache-Control: max-age=0');
+        readfile($tmpXlsx);
+    } finally {
+        if ($tmpXlsx && file_exists($tmpXlsx)) {
+            @unlink($tmpXlsx);
+        }
+    }
+    exit;
+}
+
 $filename = ($scope === 'expenses' ? 'مصاريف_' : 'كشف_حساب_') . $safeNameSlug . '_' . date('Y-m-d') . '.xls';
 
 header('Content-Type: application/vnd.ms-excel; charset=UTF-8');

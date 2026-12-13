@@ -237,11 +237,21 @@ function ensureDatabaseTablesExist(): void {
             company_id INTEGER NOT NULL,
             client_id INTEGER NOT NULL,
             title VARCHAR(255) NOT NULL,
+            sub_client VARCHAR(150) NULL,
             description TEXT NULL,
+            order_cost DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
+            shipping_cost DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
+            docs_cost DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
+            saber_cost DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
             agreed_amount DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
             currency VARCHAR(20) NOT NULL DEFAULT '$',
             status VARCHAR(30) DEFAULT 'active',
+            shipping_status VARCHAR(50) DEFAULT 'Pending',
+            docs_status VARCHAR(50) DEFAULT 'Pending',
             start_date DATE NULL,
+            shipping_date DATE NULL,
+            container_bl VARCHAR(150) NULL,
+            arrival_date DATE NULL,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
             FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE CASCADE
@@ -274,6 +284,8 @@ function ensureDatabaseTablesExist(): void {
             user_id INTEGER NOT NULL,
             type VARCHAR(20) NOT NULL, -- 'deposit' or 'expense'
             category VARCHAR(150) NOT NULL,
+            sub_client VARCHAR(150) NULL,
+            reference_no VARCHAR(150) NULL,
             amount DECIMAL(15, 2) NOT NULL,
             currency VARCHAR(20) NOT NULL DEFAULT '$',
             balance_before DECIMAL(15, 2) NOT NULL,
@@ -296,22 +308,45 @@ function ensureDatabaseTablesExist(): void {
         )
     ");
 
-    // Auto-migrate: client_safe_balances.advance_balance & client_transactions advance columns
+    // Auto-migrate: client_safe_balances, client_projects, client_transactions structured columns
     try {
         $csbCols = $db->query("PRAGMA table_info(client_safe_balances)")->fetchAll(PDO::FETCH_COLUMN, 1);
         if (!empty($csbCols) && !in_array('advance_balance', $csbCols)) {
             $db->exec("ALTER TABLE client_safe_balances ADD COLUMN advance_balance DECIMAL(15, 2) NOT NULL DEFAULT 0.00;");
         }
+        $cpCols = $db->query("PRAGMA table_info(client_projects)")->fetchAll(PDO::FETCH_COLUMN, 1);
+        if (!empty($cpCols)) {
+            $cpAddCols = [
+                'sub_client'      => "VARCHAR(150) NULL",
+                'order_cost'      => "DECIMAL(15, 2) NOT NULL DEFAULT 0.00",
+                'shipping_cost'   => "DECIMAL(15, 2) NOT NULL DEFAULT 0.00",
+                'docs_cost'       => "DECIMAL(15, 2) NOT NULL DEFAULT 0.00",
+                'saber_cost'      => "DECIMAL(15, 2) NOT NULL DEFAULT 0.00",
+                'shipping_status' => "VARCHAR(50) DEFAULT 'Pending'",
+                'docs_status'     => "VARCHAR(50) DEFAULT 'Pending'",
+                'shipping_date'   => "DATE NULL",
+                'container_bl'    => "VARCHAR(150) NULL",
+                'arrival_date'    => "DATE NULL",
+            ];
+            foreach ($cpAddCols as $col => $def) {
+                if (!in_array($col, $cpCols)) {
+                    $db->exec("ALTER TABLE client_projects ADD COLUMN {$col} {$def};");
+                }
+            }
+        }
         $ctCols = $db->query("PRAGMA table_info(client_transactions)")->fetchAll(PDO::FETCH_COLUMN, 1);
         if (!empty($ctCols)) {
-            if (!in_array('paid_from_safe', $ctCols)) {
-                $db->exec("ALTER TABLE client_transactions ADD COLUMN paid_from_safe DECIMAL(15, 2) NOT NULL DEFAULT 0.00;");
-            }
-            if (!in_array('advance_amount', $ctCols)) {
-                $db->exec("ALTER TABLE client_transactions ADD COLUMN advance_amount DECIMAL(15, 2) NOT NULL DEFAULT 0.00;");
-            }
-            if (!in_array('is_advance', $ctCols)) {
-                $db->exec("ALTER TABLE client_transactions ADD COLUMN is_advance INTEGER NOT NULL DEFAULT 0;");
+            $ctAddCols = [
+                'paid_from_safe' => "DECIMAL(15, 2) NOT NULL DEFAULT 0.00",
+                'advance_amount' => "DECIMAL(15, 2) NOT NULL DEFAULT 0.00",
+                'is_advance'     => "INTEGER NOT NULL DEFAULT 0",
+                'sub_client'     => "VARCHAR(150) NULL",
+                'reference_no'   => "VARCHAR(150) NULL",
+            ];
+            foreach ($ctAddCols as $col => $def) {
+                if (!in_array($col, $ctCols)) {
+                    $db->exec("ALTER TABLE client_transactions ADD COLUMN {$col} {$def};");
+                }
             }
         }
     } catch (Exception $e) {}

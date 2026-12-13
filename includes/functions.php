@@ -570,11 +570,21 @@ function ensureClientModuleTables(): void {
             company_id INTEGER NOT NULL,
             client_id INTEGER NOT NULL,
             title VARCHAR(255) NOT NULL,
+            sub_client VARCHAR(150) NULL,
             description TEXT NULL,
+            order_cost DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
+            shipping_cost DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
+            docs_cost DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
+            saber_cost DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
             agreed_amount DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
             currency VARCHAR(20) NOT NULL DEFAULT '$',
             status VARCHAR(30) DEFAULT 'active',
+            shipping_status VARCHAR(50) DEFAULT 'Pending',
+            docs_status VARCHAR(50) DEFAULT 'Pending',
             start_date DATE NULL,
+            shipping_date DATE NULL,
+            container_bl VARCHAR(150) NULL,
+            arrival_date DATE NULL,
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
             FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE CASCADE
@@ -605,6 +615,8 @@ function ensureClientModuleTables(): void {
             user_id INTEGER NOT NULL,
             type VARCHAR(20) NOT NULL,
             category VARCHAR(150) NOT NULL,
+            sub_client VARCHAR(150) NULL,
+            reference_no VARCHAR(150) NULL,
             amount DECIMAL(15, 2) NOT NULL,
             currency VARCHAR(20) NOT NULL DEFAULT '$',
             balance_before DECIMAL(15, 2) NOT NULL,
@@ -632,16 +644,39 @@ function ensureClientModuleTables(): void {
         if (!empty($csbCols) && !in_array('advance_balance', $csbCols)) {
             $db->exec("ALTER TABLE client_safe_balances ADD COLUMN advance_balance DECIMAL(15, 2) NOT NULL DEFAULT 0.00;");
         }
+        $cpCols = $db->query("PRAGMA table_info(client_projects)")->fetchAll(PDO::FETCH_COLUMN, 1);
+        if (!empty($cpCols)) {
+            $cpAddCols = [
+                'sub_client'      => "VARCHAR(150) NULL",
+                'order_cost'      => "DECIMAL(15, 2) NOT NULL DEFAULT 0.00",
+                'shipping_cost'   => "DECIMAL(15, 2) NOT NULL DEFAULT 0.00",
+                'docs_cost'       => "DECIMAL(15, 2) NOT NULL DEFAULT 0.00",
+                'saber_cost'      => "DECIMAL(15, 2) NOT NULL DEFAULT 0.00",
+                'shipping_status' => "VARCHAR(50) DEFAULT 'Pending'",
+                'docs_status'     => "VARCHAR(50) DEFAULT 'Pending'",
+                'shipping_date'   => "DATE NULL",
+                'container_bl'    => "VARCHAR(150) NULL",
+                'arrival_date'    => "DATE NULL",
+            ];
+            foreach ($cpAddCols as $col => $def) {
+                if (!in_array($col, $cpCols)) {
+                    $db->exec("ALTER TABLE client_projects ADD COLUMN {$col} {$def};");
+                }
+            }
+        }
         $ctCols = $db->query("PRAGMA table_info(client_transactions)")->fetchAll(PDO::FETCH_COLUMN, 1);
         if (!empty($ctCols)) {
-            if (!in_array('paid_from_safe', $ctCols)) {
-                $db->exec("ALTER TABLE client_transactions ADD COLUMN paid_from_safe DECIMAL(15, 2) NOT NULL DEFAULT 0.00;");
-            }
-            if (!in_array('advance_amount', $ctCols)) {
-                $db->exec("ALTER TABLE client_transactions ADD COLUMN advance_amount DECIMAL(15, 2) NOT NULL DEFAULT 0.00;");
-            }
-            if (!in_array('is_advance', $ctCols)) {
-                $db->exec("ALTER TABLE client_transactions ADD COLUMN is_advance INTEGER NOT NULL DEFAULT 0;");
+            $ctAddCols = [
+                'paid_from_safe' => "DECIMAL(15, 2) NOT NULL DEFAULT 0.00",
+                'advance_amount' => "DECIMAL(15, 2) NOT NULL DEFAULT 0.00",
+                'is_advance'     => "INTEGER NOT NULL DEFAULT 0",
+                'sub_client'     => "VARCHAR(150) NULL",
+                'reference_no'   => "VARCHAR(150) NULL",
+            ];
+            foreach ($ctAddCols as $col => $def) {
+                if (!in_array($col, $ctCols)) {
+                    $db->exec("ALTER TABLE client_transactions ADD COLUMN {$col} {$def};");
+                }
             }
         }
         $recCols = $db->query("PRAGMA table_info(receipts)")->fetchAll(PDO::FETCH_COLUMN, 1);
@@ -857,7 +892,9 @@ function recordClientTransaction(
     ?string $attachmentPath = null,
     bool $allowOverdraft = true,
     ?int $receiptId = null,
-    ?int $safeTransactionId = null
+    ?int $safeTransactionId = null,
+    ?string $subClient = null,
+    ?string $referenceNo = null
 ): array {
     if ($amount <= 0) {
         throw new InvalidArgumentException('يجب أن يكون المبلغ أكبر من صفر.');
@@ -929,12 +966,12 @@ function recordClientTransaction(
         $now = date('Y-m-d H:i:s');
         $ins = $db->prepare("
             INSERT INTO client_transactions (
-                company_id, client_id, project_id, user_id, type, category, amount, currency,
+                company_id, client_id, project_id, user_id, type, category, sub_client, reference_no, amount, currency,
                 balance_before, balance_after, paid_from_safe, advance_amount, is_advance,
                 description, attachment_path, receipt_id,
                 safe_transaction_id, transaction_date, created_at
             ) VALUES (
-                :cid, :clid, :pid, :uid, :type, :cat, :amt, :curr,
+                :cid, :clid, :pid, :uid, :type, :cat, :subc, :refno, :amt, :curr,
                 :bb, :ba, :pfs, :adv, :isa,
                 :desc, :att, :rid, :stxid, :tdate, :now
             )
@@ -946,6 +983,8 @@ function recordClientTransaction(
             ':uid' => $userId,
             ':type' => $type,
             ':cat' => $category,
+            ':subc' => $subClient !== null && trim($subClient) !== '' ? trim($subClient) : null,
+            ':refno' => $referenceNo !== null && trim($referenceNo) !== '' ? trim($referenceNo) : null,
             ':amt' => $amount,
             ':curr' => $currency,
             ':bb' => $balanceBefore,
