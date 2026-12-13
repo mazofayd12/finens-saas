@@ -115,7 +115,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $description = trim($_POST['description'] ?? '');
         $txDate = trim($_POST['transaction_date'] ?? date('Y-m-d'));
         $issueReceipt = isset($_POST['issue_receipt']) ? 1 : 0;
-        $alsoMainSafe = isset($_POST['also_main_safe']) ? 1 : 0;
 
         if ($amount <= 0) {
             setFlash('error', 'يرجى إدخال مبلغ تحويل صحيح أكبر من صفر.');
@@ -135,22 +134,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
 
                 $safeTxId = null;
-                if ($alsoMainSafe && hasModule('treasury')) {
-                    $mainSafe = getCompanyMainSafe($activeCompanyId);
-                    $mainDesc = "إيداع في خزنة العميل ({$client['name']})" . ($projectRow ? " - مشروع: {$projectRow['title']}" : "") . ($description ? " - {$description}" : "");
-                    $mainRes = recordSafeTransaction(
-                        $activeCompanyId,
-                        $mainSafe['id'],
-                        $currentUser['id'],
-                        'deposit',
-                        $category,
-                        $amount,
-                        $mainDesc,
-                        $txDate,
-                        $txCurrency
-                    );
-                    $safeTxId = $mainRes['transaction_id'];
-                }
 
                 $receiptId = null;
                 $receiptNum = null;
@@ -221,8 +204,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $category = trim($_POST['category'] ?? 'دفع لمصنع / مصروفات شحن');
         $description = trim($_POST['description'] ?? '');
         $txDate = trim($_POST['transaction_date'] ?? date('Y-m-d'));
-        $allowOverdraft = isset($_POST['allow_overdraft']) ? true : false;
-        $alsoMainSafe = isset($_POST['also_main_safe']) ? 1 : 0;
 
         if ($amount <= 0 || empty($category)) {
             setFlash('error', 'يرجى إدخال المبلغ وبند الصرف للعميل.');
@@ -242,22 +223,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
 
                 $safeTxId = null;
-                if ($alsoMainSafe && hasModule('treasury')) {
-                    $mainSafe = getCompanyMainSafe($activeCompanyId);
-                    $mainDesc = "مصروف لحساب العميل ({$client['name']})" . ($projectRow ? " - مشروع: {$projectRow['title']}" : "") . ($description ? " - {$description}" : "");
-                    $mainRes = recordSafeTransaction(
-                        $activeCompanyId,
-                        $mainSafe['id'],
-                        $currentUser['id'],
-                        'expense',
-                        $category,
-                        $amount,
-                        $mainDesc,
-                        $txDate,
-                        $txCurrency
-                    );
-                    $safeTxId = $mainRes['transaction_id'];
-                }
 
                 $txRes = recordClientTransaction(
                     $activeCompanyId,
@@ -1272,15 +1237,6 @@ require_once __DIR__ . '/includes/header.php';
                         إصدار فاتورة / إيصال استلام إلكتروني (مع QR) تلقائياً للعميل
                     </label>
                 </div>
-
-                <?php if (hasModule('treasury')): ?>
-                <div class="flex items-center space-x-2 space-x-reverse px-2">
-                    <input type="checkbox" id="dep_also_main_safe" name="also_main_safe" value="1" class="rounded text-emerald-600 w-4 h-4">
-                    <label for="dep_also_main_safe" class="text-xs font-semibold text-slate-600 cursor-pointer">
-                        إيداع نفس المبلغ في الخزنة الرئيسية للشركة أيضاً (اختياري)
-                    </label>
-                </div>
-                <?php endif; ?>
             </div>
 
             <div class="flex items-center space-x-2 space-x-reverse pt-2">
@@ -1368,14 +1324,6 @@ require_once __DIR__ . '/includes/header.php';
                     <i class="fa-solid fa-circle-info text-amber-600 mt-0.5"></i>
                     <span>لن يتم رفض المصروف إذا لم يكفِ رصيد خزنة العميل — يُخصم المتاح في الخزنة ويُرحَّل الفرق تلقائياً إلى <strong>بند سلفيات العميل</strong>.</span>
                 </div>
-                <?php if (hasModule('treasury')): ?>
-                <div class="flex items-center space-x-2 space-x-reverse px-2">
-                    <input type="checkbox" id="exp_also_main_safe" name="also_main_safe" value="1" class="rounded text-rose-600 w-4 h-4">
-                    <label for="exp_also_main_safe" class="text-xs font-semibold text-slate-600 cursor-pointer">
-                        خصم نفس المبلغ من الخزنة الرئيسية للشركة أيضاً (اختياري)
-                    </label>
-                </div>
-                <?php endif; ?>
             </div>
 
             <div class="flex items-center space-x-2 space-x-reverse pt-2">
