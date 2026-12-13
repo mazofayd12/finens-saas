@@ -239,6 +239,24 @@ if ($isSuper && empty($currentUser['active_company_id'])):
     ");
     $topCatStmt->execute([':cid' => $cid, ':m' => $currentMonth]);
     $topCategories = $topCatStmt->fetchAll();
+
+    // 5. Client Vaults & Open Projects Overview
+    ensureClientModuleTables();
+    $dashClientsStmt = $db->prepare("SELECT id, name, phone, country_city FROM clients WHERE company_id = :cid AND is_active = 1 ORDER BY id DESC LIMIT 4");
+    $dashClientsStmt->execute([':cid' => $cid]);
+    $dashClients = $dashClientsStmt->fetchAll();
+
+    $totalClientsCount = (int)$db->query("SELECT COUNT(*) FROM clients WHERE company_id = {$cid} AND is_active = 1")->fetchColumn();
+    $openClientProjectsCount = (int)$db->query("SELECT COUNT(*) FROM client_projects WHERE company_id = {$cid} AND status IN ('active','pending')")->fetchColumn();
+
+    $dashClientBals = [];
+    $dcbStmt = $db->prepare("SELECT client_id, currency, balance FROM client_safe_balances WHERE company_id = :cid");
+    $dcbStmt->execute([':cid' => $cid]);
+    $totalAllClientsByCurr = [];
+    foreach ($dcbStmt->fetchAll() as $dcb) {
+        $dashClientBals[(int)$dcb['client_id']][$dcb['currency']] = (float)$dcb['balance'];
+        $totalAllClientsByCurr[$dcb['currency']] = ($totalAllClientsByCurr[$dcb['currency']] ?? 0.0) + (float)$dcb['balance'];
+    }
 ?>
 
 <div class="space-y-6">
@@ -393,6 +411,62 @@ if ($isSuper && empty($currentUser['active_company_id'])):
         </div>
     </div>
 
+    <!-- Client Safes & Projects Quick Section -->
+    <?php if (hasModule('treasury') || hasModule('expenses')): ?>
+    <div class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-5">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+            <div>
+                <h3 class="font-black text-slate-800 text-base flex items-center">
+                    <i class="fa-solid fa-briefcase ml-2 text-amber-500"></i>
+                    خزائن العملاء والمشاريع (<?= $totalClientsCount ?> عميل • <?= $openClientProjectsCount ?> مشروع مفتوح)
+                </h3>
+                <div class="flex flex-wrap items-center gap-2 mt-1 text-xs">
+                    <span class="text-slate-500">إجمالي أرصدة خزائن العملاء:</span>
+                    <?php if (empty($totalAllClientsByCurr)): ?>
+                        <span class="font-bold text-slate-400">0.00</span>
+                    <?php else: ?>
+                        <?php foreach ($totalAllClientsByCurr as $cc => $cb): ?>
+                            <span class="font-black px-2 py-0.5 rounded-lg border dir-ltr <?= $cb >= 0 ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200' ?>">
+                                <?= formatMoney($cb, $cc) ?>
+                            </span>
+                        <?php endforeach; ?>
+                    <?php endif; ?>
+                </div>
+            </div>
+            <a href="clients.php" class="inline-flex items-center justify-center bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-4 py-2 rounded-xl text-xs shadow-xs transition shrink-0">
+                <i class="fa-solid fa-folder-open ml-1.5"></i> إدارة كل العملاء والخزائن
+            </a>
+        </div>
+
+        <?php if (!empty($dashClients)): ?>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <?php foreach ($dashClients as $dc):
+                    $dcId = (int)$dc['id'];
+                    $dcBals = $dashClientBals[$dcId] ?? [];
+                ?>
+                    <a href="client_view.php?id=<?= $dcId ?>" class="block p-3.5 rounded-2xl bg-slate-50 hover:bg-indigo-50/50 border border-slate-200/80 hover:border-indigo-300 transition">
+                        <div class="flex items-center justify-between gap-2 mb-2">
+                            <span class="font-black text-slate-900 text-xs truncate"><?= htmlspecialchars($dc['name']) ?></span>
+                            <i class="fa-solid fa-arrow-left text-slate-400 text-[10px]"></i>
+                        </div>
+                        <div class="flex flex-wrap gap-1">
+                            <?php if (empty($dcBals)): ?>
+                                <span class="text-[11px] text-slate-400 font-bold">0.00</span>
+                            <?php else: ?>
+                                <?php foreach ($dcBals as $cc => $cb): ?>
+                                    <span class="text-[11px] font-black px-2 py-0.5 rounded-lg border dir-ltr <?= $cb >= 0 ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200' ?>">
+                                        <?= formatMoney($cb, $cc) ?>
+                                    </span>
+                                <?php endforeach; ?>
+                            <?php endif; ?>
+                        </div>
+                    </a>
+                <?php endforeach; ?>
+            </div>
+        <?php endif; ?>
+    </div>
+    <?php endif; ?>
+
     <!-- Recent Transactions & Top Spending Grid -->
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <!-- Recent Transactions Table (2 cols) -->
@@ -450,11 +524,11 @@ if ($isSuper && empty($currentUser['active_company_id'])):
                                             <p class="text-[11px] font-normal text-slate-400 mt-0.5 truncate max-w-xs"><?= htmlspecialchars($tx['description']) ?></p>
                                         <?php endif; ?>
                                     </td>
-                                    <td class="p-3.5 whitespace-nowrap font-black <?= $tx['type'] === 'deposit' ? 'text-emerald-600' : 'text-rose-600' ?>">
-                                        <?= $tx['type'] === 'deposit' ? '+' : '-' ?><?= formatMoney($tx['amount'], $currency) ?>
+                                    <td class="p-3.5 whitespace-nowrap font-black dir-ltr text-right <?= $tx['type'] === 'deposit' ? 'text-emerald-600' : 'text-rose-600' ?>">
+                                        <?= $tx['type'] === 'deposit' ? '+' : '-' ?><?= formatMoney($tx['amount'], !empty($tx['currency']) ? $tx['currency'] : $currency) ?>
                                     </td>
-                                    <td class="p-3.5 whitespace-nowrap font-bold text-slate-600">
-                                        <?= formatMoney($tx['balance_after'], $currency) ?>
+                                    <td class="p-3.5 whitespace-nowrap font-bold text-slate-600 dir-ltr text-right">
+                                        <?= formatMoney($tx['balance_after'], !empty($tx['currency']) ? $tx['currency'] : $currency) ?>
                                     </td>
                                     <td class="p-3.5 whitespace-nowrap text-slate-500">
                                         <?= htmlspecialchars($tx['transaction_date']) ?>

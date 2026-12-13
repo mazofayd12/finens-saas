@@ -1,4 +1,4 @@
-const CACHE_NAME = 'finens-saas-v6';
+const CACHE_NAME = 'finens-saas-v7';
 const ASSETS_TO_CACHE = [
   './manifest.json',
   './assets/css/style.css',

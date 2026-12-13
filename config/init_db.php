@@ -213,6 +213,96 @@ function ensureDatabaseTablesExist(): void {
         }
     } catch (Exception $e) {}
 
+    // Clients (Import/Export Customers & Dedicated Safes)
+    $db->exec("
+        CREATE TABLE IF NOT EXISTS clients (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            company_id INTEGER NOT NULL,
+            name VARCHAR(255) NOT NULL,
+            phone VARCHAR(50) NULL,
+            email VARCHAR(150) NULL,
+            country_city VARCHAR(150) NULL,
+            notes TEXT NULL,
+            share_token VARCHAR(64) UNIQUE NOT NULL,
+            is_active INTEGER DEFAULT 1,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
+        )
+    ");
+
+    // Client Projects / Work Orders / Shipments / Containers
+    $db->exec("
+        CREATE TABLE IF NOT EXISTS client_projects (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            company_id INTEGER NOT NULL,
+            client_id INTEGER NOT NULL,
+            title VARCHAR(255) NOT NULL,
+            description TEXT NULL,
+            agreed_amount DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
+            currency VARCHAR(20) NOT NULL DEFAULT '$',
+            status VARCHAR(30) DEFAULT 'active',
+            start_date DATE NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+            FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE CASCADE
+        )
+    ");
+
+    // Client Multi-Currency Safe Balances
+    $db->exec("
+        CREATE TABLE IF NOT EXISTS client_safe_balances (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            company_id INTEGER NOT NULL,
+            client_id INTEGER NOT NULL,
+            currency VARCHAR(20) NOT NULL,
+            balance DECIMAL(15, 2) NOT NULL DEFAULT 0.00,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(client_id, currency),
+            FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+            FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE CASCADE
+        )
+    ");
+
+    // Client Safe Transactions Ledger (Deposits / Transfers & Factory/Shipping Expenses)
+    $db->exec("
+        CREATE TABLE IF NOT EXISTS client_transactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            company_id INTEGER NOT NULL,
+            client_id INTEGER NOT NULL,
+            project_id INTEGER NULL,
+            user_id INTEGER NOT NULL,
+            type VARCHAR(20) NOT NULL, -- 'deposit' or 'expense'
+            category VARCHAR(150) NOT NULL,
+            amount DECIMAL(15, 2) NOT NULL,
+            currency VARCHAR(20) NOT NULL DEFAULT '$',
+            balance_before DECIMAL(15, 2) NOT NULL,
+            balance_after DECIMAL(15, 2) NOT NULL,
+            description TEXT NULL,
+            attachment_path VARCHAR(255) NULL,
+            receipt_id INTEGER NULL,
+            safe_transaction_id INTEGER NULL,
+            transaction_date DATE NOT NULL,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+            FOREIGN KEY (client_id) REFERENCES clients(id) ON DELETE CASCADE,
+            FOREIGN KEY (project_id) REFERENCES client_projects(id) ON DELETE SET NULL,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+            FOREIGN KEY (receipt_id) REFERENCES receipts(id) ON DELETE SET NULL,
+            FOREIGN KEY (safe_transaction_id) REFERENCES safe_transactions(id) ON DELETE SET NULL
+        )
+    ");
+
+    // Auto-migrate: add client_id & project_id on receipts table if missing
+    try {
+        $recCols = $db->query("PRAGMA table_info(receipts)")->fetchAll(PDO::FETCH_COLUMN, 1);
+        if (!in_array('client_id', $recCols)) {
+            $db->exec("ALTER TABLE receipts ADD COLUMN client_id INTEGER NULL;");
+        }
+        if (!in_array('project_id', $recCols)) {
+            $db->exec("ALTER TABLE receipts ADD COLUMN project_id INTEGER NULL;");
+        }
+    } catch (Exception $e) {}
+
     // Seed data if no users exist
     $checkUser = $db->query("SELECT COUNT(*) as cnt FROM users")->fetch();
     if ($checkUser && (int)$checkUser['cnt'] === 0) {

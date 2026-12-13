@@ -46,6 +46,13 @@ $isSuperMaster = isSuperAdmin() && empty($currentUser['active_company_id']);
             <!-- COMPANY SPECIFIC MODULES (Filtered by active company settings) -->
             <p class="px-3 text-[11px] font-bold uppercase tracking-wider text-slate-500 mt-5 mb-2">المالية والحسابات</p>
 
+            <?php if (hasModule('treasury') || hasModule('expenses')): ?>
+                <a href="clients.php" class="flex items-center px-3.5 py-2.5 text-sm font-semibold rounded-xl transition <?= $currentPage === 'clients.php' || $currentPage === 'client_view.php' ? 'bg-brand-600 text-white shadow-md' : 'text-slate-300 hover:bg-slate-800/80 hover:text-white' ?>">
+                    <i class="fa-solid fa-briefcase w-6 text-center ml-2.5 <?= $currentPage === 'clients.php' || $currentPage === 'client_view.php' ? 'text-white' : 'text-amber-300' ?>"></i>
+                    <span>العملاء وخزائن المشاريع</span>
+                </a>
+            <?php endif; ?>
+
             <?php if (hasModule('treasury')): ?>
                 <a href="treasury.php" class="flex items-center px-3.5 py-2.5 text-sm font-semibold rounded-xl transition <?= $currentPage === 'treasury.php' ? 'bg-brand-600 text-white shadow-md' : 'text-slate-300 hover:bg-slate-800/80 hover:text-white' ?>">
                     <i class="fa-solid fa-vault w-6 text-center ml-2.5 <?= $currentPage === 'treasury.php' ? 'text-white' : 'text-emerald-400' ?>"></i>
@@ -165,6 +172,11 @@ $isSuperMaster = isSuperAdmin() && empty($currentUser['active_company_id']);
                 </a>
             <?php else: ?>
                 <p class="px-3 text-[10px] font-bold uppercase tracking-wider text-slate-500 mt-4 mb-1">المالية والحسابات</p>
+                <?php if (hasModule('treasury') || hasModule('expenses')): ?>
+                    <a href="clients.php" onclick="closeMobileSidebar()" class="flex items-center px-3 py-2.5 text-sm rounded-lg <?= $currentPage === 'clients.php' || $currentPage === 'client_view.php' ? 'bg-brand-600 text-white font-bold' : 'text-slate-300 hover:bg-slate-800' ?>">
+                        <i class="fa-solid fa-briefcase ml-3 w-5 text-center text-amber-300"></i> العملاء وخزائن المشاريع
+                    </a>
+                <?php endif; ?>
                 <?php if (hasModule('treasury')): ?>
                     <a href="treasury.php" onclick="closeMobileSidebar()" class="flex items-center px-3 py-2.5 text-sm rounded-lg <?= $currentPage === 'treasury.php' ? 'bg-brand-600 text-white font-bold' : 'text-slate-300 hover:bg-slate-800' ?>">
                         <i class="fa-solid fa-vault ml-3 w-5 text-center text-emerald-400"></i> الخزنة والإيداعات
@@ -247,8 +259,20 @@ $isSuperMaster = isSuperAdmin() && empty($currentUser['active_company_id']);
                         <i class="fa-solid fa-circle-plus"></i>
                     </div>
                     <span class="text-xs font-bold text-slate-800">إيداع نقدية</span>
-                    <span class="text-[10px] text-slate-400 mt-0.5">إضافة لرصيد الخزنة</span>
+                    <span class="text-[10px] text-slate-400 mt-0.5">في الخزنة أو خزنة عميل</span>
                 </button>
+
+                <a href="clients.php" class="flex flex-col items-center justify-center p-3.5 rounded-2xl bg-amber-50 border border-amber-100 hover:bg-amber-100 transition active:scale-95 text-center col-span-2">
+                    <div class="flex items-center space-x-3 space-x-reverse">
+                        <div class="w-10 h-10 rounded-xl bg-amber-600 text-white flex items-center justify-center text-lg shadow-md shrink-0">
+                            <i class="fa-solid fa-briefcase"></i>
+                        </div>
+                        <div class="text-right">
+                            <span class="text-xs font-bold text-slate-800 block">العملاء وخزائن المشاريع والشحن</span>
+                            <span class="text-[10px] text-slate-500 block">متابعة خزنة كل عميل، التحويلات، والمصروفات</span>
+                        </div>
+                    </div>
+                </a>
 
                 <a href="receipts.php" class="flex flex-col items-center justify-center p-3.5 rounded-2xl bg-indigo-50 border border-indigo-100 hover:bg-indigo-100 transition active:scale-95 text-center col-span-2">
                     <div class="flex items-center space-x-3 space-x-reverse">
